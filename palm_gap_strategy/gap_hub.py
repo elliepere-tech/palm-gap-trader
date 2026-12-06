@@ -519,9 +519,10 @@ async function load(){
     document.getElementById('acctMeta').textContent = `参数组 ${d.strategy.params_group} (${d.strategy.gap_range} · 初始止损 ${d.strategy.stop_points}点 · 每日1笔)`;
 
     const curLots = d.strategy.lots || 2;
-    document.getElementById('lotChips').innerHTML = [1,2,3,4,5,6].map(n =>
+    const presetLots = [2,4,6,8,10];
+    document.getElementById('lotChips').innerHTML = presetLots.map(n =>
       `<button class="chip ${n===curLots?'active':''}" onclick="setLots(${n})">${n}手</button>`
-    ).join('') + (curLots > 6 ? `<span class="badge" style="margin-left:4px">当前 ${curLots}手</span>` : '');
+    ).join('') + (!presetLots.includes(curLots) ? `<span class="badge" style="margin-left:4px">当前 ${curLots}手</span>` : '');
 
     const ps = d.profit_scale;
     if(ps){
