@@ -752,6 +752,11 @@ def make_handler(rt: HubRuntime):
             if parsed.path == "/unkill":
                 if KILL_FILE.exists():
                     KILL_FILE.unlink()
+                try:
+                    import subprocess
+                    subprocess.run(["systemctl", "start", "palm-gap-live"], timeout=5, check=False)
+                except Exception:
+                    pass
                 self._send_json(200, {"ok": True, "kill_active": False})
                 return
             if parsed.path == "/lots":
