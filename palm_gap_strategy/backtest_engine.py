@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""棕榈油 09:00 跳空策略自动回测引擎（基于 PalmGapStrategy 与 TqSdk 1 分钟 K 线）。"""
+"""棕榈油 09:00 跳空策略自动回测引擎（支持 600 交易日主连历史回测与阶梯加仓模拟）。"""
 from __future__ import annotations
 
 import json
@@ -7,11 +7,11 @@ import time as time_mod
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from .config import PARAMS_A, PARAMS_B, PARAM_SETS, STATE_DIR, StrategyParams
+from .config import PARAMS_A, PARAM_SETS, STATE_DIR, StrategyParams
 from .models import Bar
 from .strategy import PalmGapStrategy, SkipDay
 
@@ -29,9 +29,14 @@ def run_backtest_df(
     params: StrategyParams,
     lots: int = 2,
     days: int = 30,
+    trading_days: Optional[int] = None,
     end_day: Optional[date] = None,
+    step_profit_cny: float = 5000.0,
 ) -> Dict[str, Any]:
-    """在 1 分钟 K 线 DataFrame 上执行回测并返回结构化 JSON 字典。"""
+    """在 1 分钟 K 线 DataFrame 上执行回测并返回结构化 JSON 字典。
+
+    若传入 trading_days（如 600），则按交易日个数截取最近 N 个含 09:00 K 线的交易日。
+    """
     if end_day is None:
         end_day = datetime.now(BJ_TZ).date()
     start_day = end_day - timedelta(days=days)
@@ -44,6 +49,7 @@ def run_backtest_df(
             "params": params.name,
             "lots": lots,
             "days": days,
+            "trading_days": trading_days or 0,
             "start_day": start_day.isoformat(),
             "end_day": end_day.isoformat(),
             "updated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
@@ -57,6 +63,8 @@ def run_backtest_df(
                 "win_rate": 0.0,
                 "total_points": 0.0,
                 "total_cny": 0.0,
+                "scaled_total_cny": 0.0,
+                "final_scaled_lots": lots,
                 "max_drawdown_cny": 0.0,
                 "profit_factor": 0.0,
                 "reason_breakdown": {},
@@ -68,11 +76,11 @@ def run_backtest_df(
     work["dt"] = work["datetime"].apply(ns_to_bj_naive)
     work = work.sort_values("dt").drop_duplicates("dt").reset_index(drop=True)
 
-    bars_0900 = work[
-        (work["dt"].dt.time == time(9, 0))
-        & (work["dt"].dt.date >= start_day)
-        & (work["dt"].dt.date <= end_day)
-    ]
+    all_0900 = work[(work["dt"].dt.time == time(9, 0)) & (work["dt"].dt.date <= end_day)]
+    if trading_days is not None and trading_days > 0:
+        bars_0900 = all_0900.tail(trading_days)
+    else:
+        bars_0900 = all_0900[all_0900["dt"].dt.date >= start_day]
 
     strat = PalmGapStrategy(params=params, lots=lots, multiplier=10)
     trades_out: List[Dict[str, Any]] = []
@@ -157,6 +165,9 @@ def run_backtest_df(
     eq = 0.0
     peak = 0.0
     max_dd = 0.0
+    # 模拟“每满 step_profit_cny 加 1 手”的复利累计盈利
+    scaled_eq = 0.0
+    cur_scaled_lots = lots
     for t in trades_obj:
         eq += t.pnl_cny or 0.0
         if eq > peak:
@@ -164,6 +175,10 @@ def run_backtest_df(
         dd = peak - eq
         if dd > max_dd:
             max_dd = dd
+
+        scaled_eq += (t.pnl_points or 0.0) * 10.0 * cur_scaled_lots
+        if step_profit_cny > 0:
+            cur_scaled_lots = max(lots, lots + max(0, int(scaled_eq // step_profit_cny)))
 
     reason_cnt = Counter(t.exit_reason.cn for t in trades_obj if t.exit_reason)
     reason_pnl: Dict[str, float] = {}
@@ -173,15 +188,19 @@ def run_backtest_df(
             reason_pnl[k] = round(reason_pnl.get(k, 0.0) + (t.pnl_cny or 0.0), 1)
     breakdown = {k: {"count": v, "pnl_cny": reason_pnl.get(k, 0.0)} for k, v in reason_cnt.items()}
 
+    actual_start = bars_0900.iloc[0]["dt"].date().isoformat() if not bars_0900.empty else start_day.isoformat()
+    actual_end = bars_0900.iloc[-1]["dt"].date().isoformat() if not bars_0900.empty else end_day.isoformat()
+
     return {
         "symbol": symbol,
         "params": params.name,
         "lots": lots,
         "days": days,
+        "trading_days": int(len(bars_0900)),
         "data_start": str(work["dt"].min()),
         "data_end": str(work["dt"].max()),
-        "start_day": start_day.isoformat(),
-        "end_day": end_day.isoformat(),
+        "start_day": actual_start,
+        "end_day": actual_end,
         "updated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
         "summary": {
             "total_days": int(len(bars_0900)),
@@ -193,11 +212,14 @@ def run_backtest_df(
             "win_rate": round(len(wins) / len(trades_obj) * 100, 1) if trades_obj else 0.0,
             "total_points": tot_pts,
             "total_cny": tot_cny,
+            "scaled_total_cny": round(scaled_eq, 1),
+            "final_scaled_lots": cur_scaled_lots,
+            "step_profit_cny": step_profit_cny,
             "max_drawdown_cny": round(max_dd, 1),
             "profit_factor": pf,
             "reason_breakdown": breakdown,
         },
-        "trades": list(reversed(trades_out)),  # 最新日期排在最前，方便手机浏览
+        "trades": list(reversed(trades_out)),
         "skips": list(reversed(skips_out)),
     }
 
@@ -209,23 +231,45 @@ def fetch_and_run_backtest(
     params_name: str = "A",
     lots: int = 2,
     days: int = 30,
+    trading_days: Optional[int] = None,
+    step_profit_cny: float = 5000.0,
     save_cache: bool = True,
 ) -> Dict[str, Any]:
-    """连接 TqSdk 拉取 1 分钟 K 线并执行回测。"""
+    """连接 TqSdk 拉取 1 分钟 K 线并执行回测。
+
+    当 trading_days > 30（如 600 个交易日）时，自动使用主连 KQ.m@DCE.p 历史序列。
+    """
     from tqsdk import TqApi, TqAuth
 
     params = PARAM_SETS.get(params_name, PARAMS_A)
-    data_len = min(10000, max(3000, days * 380))
+    target_td = trading_days if trading_days and trading_days > 0 else None
+    use_sym = "KQ.m@DCE.p" if (target_td and target_td > 30) else symbol
+
     api = TqApi(auth=TqAuth(tq_user, tq_password), web_gui=False)
     try:
-        klines = api.get_kline_serial(symbol, 60, data_length=data_len)
-        if (klines["datetime"] > 0).sum() == 0:
-            api.wait_update(deadline=time_mod.time() + 10)
-        df = klines.copy()
+        if target_td and target_td > 30:
+            end_dt = datetime.now(BJ_TZ).replace(tzinfo=None)
+            cal_days = int(target_td * 1.65) + 45
+            start_dt = end_dt - timedelta(days=cal_days)
+            df = api.get_kline_data_series(use_sym, 60, start_dt, end_dt)
+        else:
+            data_len = min(10000, max(3000, days * 380))
+            klines = api.get_kline_serial(use_sym, 60, data_length=data_len)
+            if (klines["datetime"] > 0).sum() == 0:
+                api.wait_update(deadline=time_mod.time() + 10)
+            df = klines.copy()
     finally:
         api.close()
 
-    result = run_backtest_df(df=df, symbol=symbol, params=params, lots=lots, days=days)
+    result = run_backtest_df(
+        df=df,
+        symbol=use_sym,
+        params=params,
+        lots=lots,
+        days=days,
+        trading_days=target_td,
+        step_profit_cny=step_profit_cny,
+    )
     if save_cache:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         CACHE_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

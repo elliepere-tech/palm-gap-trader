@@ -27,6 +27,7 @@ LOG = logging.getLogger("palm_gap.hub")
 KILL_FILE = STATE_DIR / "KILL"
 LIVE_STATE_FILE = STATE_DIR / "live_state.json"
 LOTS_FILE = STATE_DIR / "desired_lots.json"
+SCALE_CFG_FILE = STATE_DIR / "profit_scale_config.json"
 LOCK_FILE = STATE_DIR / "hub.lock"
 
 DEFAULT_SYMBOL = "DCE.p2705"
@@ -68,7 +69,7 @@ def load_desired_lots(default_lots: int = 2) -> int:
     if LOTS_FILE.exists():
         try:
             v = int(json.loads(LOTS_FILE.read_text(encoding="utf-8")).get("lots", default_lots))
-            if 1 <= v <= 6:
+            if 1 <= v <= 50:
                 return v
         except Exception:
             pass
@@ -76,10 +77,70 @@ def load_desired_lots(default_lots: int = 2) -> int:
 
 
 def save_desired_lots(lots: int) -> int:
-    lots = max(1, min(6, int(lots)))
+    lots = max(1, min(50, int(lots)))
     LOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     LOTS_FILE.write_text(json.dumps({"lots": lots, "updated_at": datetime.now(BJ_TZ).isoformat()}), encoding="utf-8")
     return lots
+
+
+def load_scale_config(default_base_lots: int = 2) -> Dict[str, Any]:
+    cfg = {
+        "auto_scale_enabled": True,
+        "base_lots": default_base_lots,
+        "step_profit_cny": 5000.0,
+        "max_lots": 20,
+        "baseline_profit_cny": 0.0,
+    }
+    if SCALE_CFG_FILE.exists():
+        try:
+            raw = json.loads(SCALE_CFG_FILE.read_text(encoding="utf-8"))
+            cfg["auto_scale_enabled"] = bool(raw.get("auto_scale_enabled", True))
+            cfg["base_lots"] = max(1, min(50, int(raw.get("base_lots", default_base_lots))))
+            cfg["step_profit_cny"] = max(100.0, float(raw.get("step_profit_cny", 5000.0)))
+            cfg["max_lots"] = max(cfg["base_lots"], min(50, int(raw.get("max_lots", 20))))
+            cfg["baseline_profit_cny"] = float(raw.get("baseline_profit_cny", 0.0))
+        except Exception:
+            pass
+    return cfg
+
+
+def save_scale_config(patch: Dict[str, Any], default_base_lots: int = 2) -> Dict[str, Any]:
+    cur = load_scale_config(default_base_lots)
+    if "auto_scale_enabled" in patch:
+        cur["auto_scale_enabled"] = bool(patch["auto_scale_enabled"])
+    if "base_lots" in patch:
+        cur["base_lots"] = max(1, min(50, int(patch["base_lots"])))
+    if "step_profit_cny" in patch:
+        cur["step_profit_cny"] = max(100.0, float(patch["step_profit_cny"]))
+    if "max_lots" in patch:
+        cur["max_lots"] = max(cur["base_lots"], min(50, int(patch["max_lots"])))
+    if "baseline_profit_cny" in patch:
+        cur["baseline_profit_cny"] = float(patch["baseline_profit_cny"])
+    SCALE_CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SCALE_CFG_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cur
+
+
+def compute_live_cumulative_profit() -> Dict[str, Any]:
+    total = 0.0
+    trade_count = 0
+    if LOG_DIR.exists():
+        for f in sorted(LOG_DIR.glob("live_paper_*.jsonl")):
+            try:
+                for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    if obj.get("event") in ("exit", "trade_exit") and obj.get("pnl_cny") is not None:
+                        total += float(obj["pnl_cny"])
+                        trade_count += 1
+            except Exception:
+                continue
+    return {"live_log_profit_cny": round(total, 1), "live_trade_count": trade_count}
 
 
 def load_live_state() -> Dict[str, Any]:
@@ -121,20 +182,21 @@ class HubRuntime:
         self.token = token.strip()
         self.meta = load_account_meta(cfg_path)
         self.lots = load_desired_lots(lots)
+        self.scale_cfg = load_scale_config(lots)
         self.backtest_lock = threading.Lock()
         self.backtest_running = False
         self.backtest_error: Optional[str] = None
         self.backtest_data: Optional[Dict[str, Any]] = load_cached_backtest()
         self._last_auto_slot: Optional[str] = None
 
-    def trigger_backtest(self, days: int = 30, async_run: bool = False) -> Dict[str, Any]:
+    def trigger_backtest(self, days: int = 30, trading_days: Optional[int] = 600, async_run: bool = False) -> Dict[str, Any]:
         if async_run:
-            t = threading.Thread(target=self._run_bt_safe, args=(days,), daemon=True)
+            t = threading.Thread(target=self._run_bt_safe, args=(days, trading_days), daemon=True)
             t.start()
-            return {"ok": True, "started": True, "days": days}
-        return self._run_bt_safe(days)
+            return {"ok": True, "started": True, "days": days, "trading_days": trading_days}
+        return self._run_bt_safe(days, trading_days)
 
-    def _run_bt_safe(self, days: int) -> Dict[str, Any]:
+    def _run_bt_safe(self, days: int, trading_days: Optional[int]) -> Dict[str, Any]:
         tq_user = self.meta.get("tq_user", "")
         tq_pwd = self.meta.get("tq_password", "")
         if not tq_user or not tq_pwd:
@@ -152,11 +214,13 @@ class HubRuntime:
                 params_name="A",
                 lots=self.lots,
                 days=days,
+                trading_days=trading_days,
+                step_profit_cny=float(self.scale_cfg.get("step_profit_cny", 5000.0)),
                 save_cache=True,
             )
             self.backtest_data = res
-            LOG.info("自动回测完成: days=%d traded=%s total_cny=%s",
-                     days, res["summary"]["traded_days"], res["summary"]["total_cny"])
+            LOG.info("自动回测完成: td=%s traded=%s total_cny=%s",
+                     res.get("trading_days"), res["summary"]["traded_days"], res["summary"]["total_cny"])
             return {"ok": True, "backtest": res}
         except Exception as exc:
             self.backtest_error = str(exc)
@@ -165,6 +229,29 @@ class HubRuntime:
         finally:
             self.backtest_running = False
             self.backtest_lock.release()
+
+    def build_profit_scale_info(self) -> Dict[str, Any]:
+        live_stat = compute_live_cumulative_profit()
+        cfg = self.scale_cfg
+        cum_cny = round(live_stat["live_log_profit_cny"] + float(cfg.get("baseline_profit_cny", 0.0)), 1)
+        step = float(cfg.get("step_profit_cny", 5000.0))
+        base = int(cfg.get("base_lots", 2))
+        max_l = int(cfg.get("max_lots", 20))
+        bonus = max(0, int(cum_cny // step)) if (cfg.get("auto_scale_enabled", True) and step > 0) else 0
+        suggested = min(max_l, base + bonus)
+        next_target = (bonus + 1) * step
+        rem = round(max(0.0, next_target - cum_cny), 1)
+        progress = round(min(100.0, max(0.0, (cum_cny - bonus * step) / step * 100.0)), 1) if step > 0 else 0.0
+        return {
+            **cfg,
+            **live_stat,
+            "cumulative_profit_cny": cum_cny,
+            "bonus_lots": bonus,
+            "suggested_lots": suggested,
+            "next_milestone_cny": round(next_target, 1),
+            "remaining_to_next_cny": rem,
+            "progress_pct": progress,
+        }
 
     def build_hubstate(self) -> Dict[str, Any]:
         now = datetime.now(BJ_TZ)
@@ -188,6 +275,7 @@ class HubRuntime:
                 "kill_active": KILL_FILE.exists(),
                 "live_state": live_state,
             },
+            "profit_scale": self.build_profit_scale_info(),
             "backtest_status": {
                 "running": self.backtest_running,
                 "error": self.backtest_error,
@@ -198,9 +286,9 @@ class HubRuntime:
         }
 
     def scheduler_loop(self) -> None:
-        # 启动后自动触发一次 30 天回测（若无缓存或缓存过期）
+        # 启动后自动触发一次 600 交易日回测
         if self.meta.get("tq_user") and self.meta.get("tq_password"):
-            self.trigger_backtest(days=30, async_run=True)
+            self.trigger_backtest(days=30, trading_days=600, async_run=True)
 
         while True:
             now = datetime.now(BJ_TZ)
@@ -208,7 +296,7 @@ class HubRuntime:
             if now.strftime("%H:%M") in ("09:07", "15:05") and self._last_auto_slot != slot:
                 self._last_auto_slot = slot
                 LOG.info("触发定时自动回测 slot=%s", slot)
-                self.trigger_backtest(days=30, async_run=True)
+                self.trigger_backtest(days=30, trading_days=600, async_run=True)
             time_mod.sleep(15)
 
 
@@ -279,15 +367,33 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="step"><div class="t">盘中</div><div class="d">11点/追踪止损</div></div>
         <div class="step"><div class="t">09:05</div><div class="d">时间强平</div></div>
       </div>
-      <div class="row" style="margin-bottom:12px">
+      <div class="row" style="margin-bottom:10px">
         <span style="font-size:13px;color:var(--sub)">开仓手数:</span>
         <div id="lotChips" class="row"></div>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <input id="customLots" type="number" min="1" max="50" placeholder="自定义手数 (1-50)" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;font-size:13px">
+        <button class="sec" style="padding:8px 14px;font-size:13px" onclick="applyCustomLots()">应用</button>
       </div>
       <button id="killBtn" class="red" style="width:100%" onclick="toggleKill()">一键急停 KILL</button>
     </div>
 
     <div class="card">
-      <div class="title"><span>近 30 天策略表现速览</span><button class="sec" style="padding:5px 10px;font-size:12px" onclick="showTab(1)">查看明细 →</button></div>
+      <div class="title"><span>累计盈利与阶梯加仓</span><span id="scaleBadge" class="badge">每满5000 +1手</span></div>
+      <div class="grid" id="scaleGrid"></div>
+      <div style="margin-top:10px;background:#0b1019;border-radius:8px;height:8px;overflow:hidden;border:1px solid #1e2b3e">
+        <div id="scaleBar" style="height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#10b981);transition:width .3s"></div>
+      </div>
+      <div id="scaleHint" style="font-size:11px;color:var(--sub);margin-top:6px"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="stepIn" type="number" min="100" step="500" placeholder="每满多少元加1手" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:12px">
+        <input id="baseOffIn" type="number" step="100" placeholder="历史盈利修正(元)" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:12px">
+        <button class="sec" style="padding:7px 12px;font-size:12px" onclick="saveScaleCfg()">保存规则</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="title"><span>策略回测表现速览</span><button class="sec" style="padding:5px 10px;font-size:12px" onclick="showTab(1)">查看明细 →</button></div>
       <div class="grid" id="miniBtGrid"></div>
     </div>
 
@@ -302,9 +408,10 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="title"><span>自动回测净值曲线</span><span id="btTime" style="font-size:11px;color:var(--sub)"></span></div>
       <div class="row" style="margin-bottom:10px">
         <select id="btDays" style="background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:9px 12px;font-size:14px">
-          <option value="7">近 7 天</option>
-          <option value="30" selected>近 30 天</option>
-          <option value="60">近 60 天</option>
+          <option value="30">近 30 天 (p2705)</option>
+          <option value="120">120 交易日 (主连)</option>
+          <option value="250">250 交易日 (主连)</option>
+          <option value="600" selected>600 交易日 (主连)</option>
         </select>
         <button style="flex:1" id="btBtn" onclick="runBt()">立即刷新自动回测</button>
       </div>
@@ -385,11 +492,13 @@ function renderEquityChart(trades){
 function renderSummaryGrid(elId, bt){
   const s = bt.summary;
   const cls = s.total_cny >= 0 ? 'pos' : 'neg';
+  const scCls = (s.scaled_total_cny || 0) >= 0 ? 'pos' : 'neg';
+  const tdLabel = bt.trading_days ? `${bt.trading_days}交易日` : `${bt.days}天`;
   document.getElementById(elId).innerHTML = `
-    <div class="kv"><div class="k">总盈亏 (${bt.lots}手)</div><div class="v ${cls}">${s.total_cny >= 0 ? '+' : ''}${s.total_cny} 元</div></div>
+    <div class="kv"><div class="k">固定${bt.lots}手盈亏 (${tdLabel})</div><div class="v ${cls}">${s.total_cny >= 0 ? '+' : ''}${s.total_cny} 元</div></div>
     <div class="kv"><div class="k">胜率 / 笔数</div><div class="v">${s.win_rate}% <span style="font-size:12px;color:var(--sub)">(${s.traded_days}笔)</span></div></div>
     <div class="kv"><div class="k">最大回撤</div><div class="v" style="color:var(--warn)">${s.max_drawdown_cny} 元</div></div>
-    <div class="kv"><div class="k">盈亏比 (PF)</div><div class="v" style="color:#60a5fa">${s.profit_factor}</div></div>`;
+    <div class="kv"><div class="k">盈亏比 / 复利模拟</div><div class="v"><span style="color:#60a5fa">${s.profit_factor}</span> <span class="${scCls}" style="font-size:11px">(${(s.scaled_total_cny||0)>=0?'+':''}${s.scaled_total_cny||0}元/${s.final_scaled_lots||bt.lots}手)</span></div></div>`;
 }
 
 async function load(){
@@ -412,7 +521,20 @@ async function load(){
     const curLots = d.strategy.lots || 2;
     document.getElementById('lotChips').innerHTML = [1,2,3,4,5,6].map(n =>
       `<button class="chip ${n===curLots?'active':''}" onclick="setLots(${n})">${n}手</button>`
-    ).join('');
+    ).join('') + (curLots > 6 ? `<span class="badge" style="margin-left:4px">当前 ${curLots}手</span>` : '');
+
+    const ps = d.profit_scale;
+    if(ps){
+      const pCls = ps.cumulative_profit_cny >= 0 ? 'pos' : 'neg';
+      document.getElementById('scaleBadge').textContent = `每满${ps.step_profit_cny} +1手`;
+      document.getElementById('scaleGrid').innerHTML = `
+        <div class="kv"><div class="k">实盘累计盈利</div><div class="v ${pCls}">${ps.cumulative_profit_cny>=0?'+':''}${ps.cumulative_profit_cny} 元</div></div>
+        <div class="kv"><div class="k">阶梯建议手数</div><div class="v" style="color:#60a5fa">${ps.suggested_lots} 手 <span style="font-size:11px;color:var(--sub)">(基${ps.base_lots}+${ps.bonus_lots})</span></div></div>`;
+      document.getElementById('scaleBar').style.width = `${ps.progress_pct}%`;
+      document.getElementById('scaleHint').textContent = `下一阶梯 ${ps.next_milestone_cny} 元，还差 ${ps.remaining_to_next_cny} 元 (+1手)`;
+      if(!document.getElementById('stepIn').value) document.getElementById('stepIn').value = ps.step_profit_cny;
+      if(!document.getElementById('baseOffIn').value) document.getElementById('baseOffIn').value = ps.baseline_profit_cny;
+    }
 
     const logs = d.recent_logs || [];
     document.getElementById('logsBox').innerHTML = logs.length
@@ -421,12 +543,13 @@ async function load(){
 
     const bt = d.backtest;
     if(bt && bt.summary){
-      document.getElementById('btTime').textContent = '更新于 ' + bt.updated_at;
+      document.getElementById('btTime').textContent = `${bt.symbol} · 更新于 ${bt.updated_at}`;
       renderSummaryGrid('miniBtGrid', bt);
       renderSummaryGrid('btGrid', bt);
       renderEquityChart(bt.trades || []);
-      document.getElementById('tradeCnt').textContent = `共 ${(bt.trades||[]).length} 笔`;
-      document.getElementById('btList').innerHTML = (bt.trades || []).map(t => {
+      const allTrades = bt.trades || [];
+      document.getElementById('tradeCnt').textContent = `显示最近 ${Math.min(60, allTrades.length)} / 共 ${allTrades.length} 笔`;
+      document.getElementById('btList').innerHTML = allTrades.slice(0, 60).map(t => {
         const pnl = Number(t.pnl_cny);
         const c = pnl >= 0 ? 'pos' : 'neg';
         const sc = t.side === 'long' ? 'color:#f87171' : 'color:#34d399';
@@ -442,10 +565,22 @@ async function load(){
   }catch(e){}
 }
 async function setLots(n){ await fetch('/lots', {method:'POST', headers: hdrs, body: JSON.stringify({lots:n})}); load(); }
+async function applyCustomLots(){
+  const v = Number(document.getElementById('customLots').value);
+  if(!v || v < 1 || v > 50){ alert('请输入 1~50 的整数手数'); return; }
+  await setLots(Math.floor(v));
+}
+async function saveScaleCfg(){
+  const step = Number(document.getElementById('stepIn').value || 5000);
+  const off = Number(document.getElementById('baseOffIn').value || 0);
+  await fetch('/scale_config', {method:'POST', headers: hdrs, body: JSON.stringify({step_profit_cny: step, baseline_profit_cny: off})});
+  load();
+}
 async function runBt(){
   const btn = document.getElementById('btBtn'); btn.textContent = '回测计算中...'; btn.disabled = true;
-  const days = Number(document.getElementById('btDays').value || 30);
-  await fetch('/backtest', {method:'POST', headers: hdrs, body: JSON.stringify({days})});
+  const val = Number(document.getElementById('btDays').value || 600);
+  const body = val > 30 ? {days: 30, trading_days: val} : {days: val};
+  await fetch('/backtest', {method:'POST', headers: hdrs, body: JSON.stringify(body)});
   btn.textContent = '立即刷新自动回测'; btn.disabled = false; load();
 }
 async function toggleKill(){
@@ -598,10 +733,15 @@ def make_handler(rt: HubRuntime):
                 return
             body = self._read_json_body()
             if parsed.path == "/backtest":
-                days = int(body.get("days", 30))
-                days = max(7, min(90, days))
-                res = rt.trigger_backtest(days=days, async_run=False)
+                days = max(7, min(1200, int(body.get("days", 30))))
+                td_raw = body.get("trading_days")
+                td = max(7, min(800, int(td_raw))) if td_raw is not None else None
+                res = rt.trigger_backtest(days=days, trading_days=td, async_run=False)
                 self._send_json(200 if res.get("ok") else 400, res)
+                return
+            if parsed.path == "/scale_config":
+                rt.scale_cfg = save_scale_config(body, default_base_lots=rt.lots)
+                self._send_json(200, {"ok": True, "profit_scale": rt.build_profit_scale_info()})
                 return
             if parsed.path == "/kill":
                 KILL_FILE.parent.mkdir(parents=True, exist_ok=True)
