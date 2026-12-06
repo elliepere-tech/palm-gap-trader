@@ -143,6 +143,15 @@ def compute_live_cumulative_profit() -> Dict[str, Any]:
     return {"live_log_profit_cny": round(total, 1), "live_trade_count": trade_count}
 
 
+def is_live_service_active() -> bool:
+    try:
+        import subprocess
+        r = subprocess.run(["systemctl", "is-active", "--quiet", "palm-gap-live"], timeout=3)
+        return r.returncode == 0
+    except Exception:
+        return not KILL_FILE.exists()
+
+
 def load_live_state() -> Dict[str, Any]:
     if LIVE_STATE_FILE.exists():
         try:
@@ -273,6 +282,7 @@ class HubRuntime:
                 "stop_points": 11.0,
                 "lots": self.lots,
                 "kill_active": KILL_FILE.exists(),
+                "service_active": is_live_service_active(),
                 "live_state": live_state,
             },
             "profit_scale": self.build_profit_scale_info(),
@@ -506,13 +516,15 @@ async function load(){
     const r = await fetch('/hubstate', {headers: hdrs});
     if(r.status === 401 || r.status === 403){ document.getElementById('badge').textContent = '鉴权失败'; return; }
     const d = await r.json();
-    killActive = d.strategy.kill_active;
+    const svcActive = d.strategy.service_active !== undefined ? d.strategy.service_active : !d.strategy.kill_active;
+    killActive = d.strategy.kill_active || !svcActive;
     const b = document.getElementById('badge');
-    b.textContent = killActive ? '已急停 KILL' : (d.strategy.live_state.state || 'IDLE');
+    const todaySt = d.strategy.live_state.state || 'IDLE';
+    b.textContent = !killActive ? `运行中 · ${todaySt}` : '已停止';
     b.className = 'badge' + (killActive ? ' danger' : '');
     document.getElementById('liveDot').className = 'dot' + (killActive ? ' err' : '');
     const kb = document.getElementById('killBtn');
-    kb.textContent = killActive ? '解除急停 (恢复交易)' : '一键急停 KILL';
+    kb.textContent = killActive ? '启动策略（每日 08:59 自动监视）' : '停止策略（后续交易日不再运行）';
     kb.className = killActive ? 'ok' : 'red';
     document.getElementById('srvTime').textContent = d.server_time || '';
     document.getElementById('subHdr').textContent = `${d.account.broker} (${d.account.account_masked}) · ${d.strategy.symbol}`;
@@ -585,8 +597,8 @@ async function runBt(){
   btn.textContent = '立即刷新自动回测'; btn.disabled = false; load();
 }
 async function toggleKill(){
-  if(!killActive && !confirm('确认立即触发急停 KILL？触发后当日不再开仓。')) return;
-  await fetch(killActive ? '/unkill' : '/kill', {method:'POST', headers: hdrs});
+  if(!killActive && !confirm('确认停止策略？停止后当前及后续交易日将不再自动运行，直到您再次点击启动。')) return;
+  await fetch(killActive ? '/start' : '/stop', {method:'POST', headers: hdrs});
   load();
 }
 load(); setInterval(load, 4000);
@@ -744,20 +756,25 @@ def make_handler(rt: HubRuntime):
                 rt.scale_cfg = save_scale_config(body, default_base_lots=rt.lots)
                 self._send_json(200, {"ok": True, "profit_scale": rt.build_profit_scale_info()})
                 return
-            if parsed.path == "/kill":
+            if parsed.path in ("/kill", "/stop"):
                 KILL_FILE.parent.mkdir(parents=True, exist_ok=True)
                 KILL_FILE.write_text(datetime.now(BJ_TZ).isoformat(), encoding="utf-8")
-                self._send_json(200, {"ok": True, "kill_active": True})
+                try:
+                    import subprocess
+                    subprocess.run(["systemctl", "disable", "--now", "palm-gap-live"], timeout=5, check=False)
+                except Exception:
+                    pass
+                self._send_json(200, {"ok": True, "kill_active": True, "service_active": False})
                 return
-            if parsed.path == "/unkill":
+            if parsed.path in ("/unkill", "/start"):
                 if KILL_FILE.exists():
                     KILL_FILE.unlink()
                 try:
                     import subprocess
-                    subprocess.run(["systemctl", "start", "palm-gap-live"], timeout=5, check=False)
+                    subprocess.run(["systemctl", "enable", "--now", "palm-gap-live"], timeout=5, check=False)
                 except Exception:
                     pass
-                self._send_json(200, {"ok": True, "kill_active": False})
+                self._send_json(200, {"ok": True, "kill_active": False, "service_active": True})
                 return
             if parsed.path == "/lots":
                 lots = save_desired_lots(int(body.get("lots", rt.lots)))
