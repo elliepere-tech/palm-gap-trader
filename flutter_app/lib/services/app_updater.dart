@@ -29,8 +29,8 @@ class SavedUpdateConfig {
 }
 
 class AppUpdater {
-  static const String currentVersion = '0.1.0';
-  static const int currentBuild = 1;
+  static const String currentVersion = '0.1.1';
+  static const int currentBuild = 2;
 
   static const String defaultCheckUrl =
       'https://api.github.com/repos/elliepere-tech/palm-gap-trader/releases/latest';

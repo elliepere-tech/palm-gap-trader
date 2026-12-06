@@ -32,11 +32,12 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          flutter create . --platforms=android
+          flutter create . --platforms=android --org com.palmgap.shouchuang
           python3 -c '
           import base64, os, re
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
+          s = re.sub(r"android:label=\"[^\"]*\"", "android:label=\"棕榈油缺口\"", s, count=1)
           perms = [
               "<uses-permission android:name=\"android.permission.INTERNET\"/>",
               "<uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\"/>",
