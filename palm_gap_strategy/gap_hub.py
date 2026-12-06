@@ -216,73 +216,186 @@ DASHBOARD_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <title>棕榈油 09:00 缺口策略 · 首创专版</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="棕榈油缺口">
+  <meta name="theme-color" content="#0e131b">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>棕榈油 09:00 缺口 · 首创专版</title>
   <style>
-    body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#0f141c;color:#e6edf3;margin:0;padding:16px}
-    .card{background:#161d29;border:1px solid #263142;border-radius:12px;padding:14px;margin-bottom:12px}
-    .title{font-size:18px;font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center}
-    .badge{font-size:12px;padding:3px 8px;border-radius:999px;background:#1f6feb33;color:#58a6ff}
-    .danger{background:#da363333;color:#ff7b72}
+    :root{--bg:#0e131b;--card:#161d29;--bd:#263142;--pri:#3b82f6;--ok:#10b981;--err:#ef4444;--txt:#e6edf3;--sub:#8b949e}
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;background:var(--bg);color:var(--txt);margin:0;padding:calc(12px + env(safe-area-inset-top)) 14px calc(76px + env(safe-area-inset-bottom))}
+    .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+    .hdr h1{font-size:18px;margin:0;font-weight:700}
+    .badge{font-size:12px;padding:4px 10px;border-radius:999px;background:#1f6feb33;color:#58a6ff;font-weight:600}
+    .badge.danger{background:#da363333;color:#ff7b72}
+    .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px}
+    .title{font-size:15px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
     .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
-    .kv .k{font-size:12px;color:#8b949e}
-    .kv .v{font-size:16px;font-weight:600;margin-top:2px}
-    .pos{color:#3fb950}.neg{color:#f85149}
-    button{background:#238636;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-size:14px;font-weight:600;cursor:pointer}
-    button.red{background:#da3633} button.sec{background:#30363d}
+    .kv .k{font-size:12px;color:var(--sub)}.kv .v{font-size:17px;font-weight:700;margin-top:2px}
+    .pos{color:var(--ok)}.neg{color:var(--err)}
+    .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    button{background:var(--pri);color:#fff;border:none;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer}
+    button.red{background:var(--err)} button.ok{background:var(--ok)} button.sec{background:#263142;color:var(--txt)}
+    button.chip{padding:6px 12px;font-size:13px;background:#263142} button.chip.active{background:var(--pri)}
     table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
-    th,td{padding:6px 4px;border-bottom:1px solid #263142;text-align:right}
+    th,td{padding:8px 4px;border-bottom:1px solid var(--bd);text-align:right}
     th:first-child,td:first-child{text-align:left}
+    .tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--bd);display:flex;padding:8px 0 calc(8px + env(safe-area-inset-bottom))}
+    .tabbar button{flex:1;background:none;color:var(--sub);font-size:12px;padding:4px;border-radius:0}
+    .tabbar button.active{color:var(--pri)}
+    .hide{display:none}
+    .logline{font-family:ui-monospace,monospace;font-size:11px;color:var(--sub);padding:3px 0;border-bottom:1px dashed #222b3a;word-break:break-all}
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="title"><span>棕榈油 09:00 缺口策略</span><span id="badge" class="badge">加载中</span></div>
-    <div id="acct" style="font-size:13px;color:#8b949e"></div>
-    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-      <button onclick="runBt()">立即回测(30天)</button>
-      <button class="red" id="killBtn" onclick="toggleKill()">急停 KILL</button>
+  <div class="hdr">
+    <div>
+      <h1>棕榈油 09:00 缺口</h1>
+      <div id="subHdr" style="font-size:12px;color:var(--sub);margin-top:2px">B北京首创 · DCE.p2705</div>
+    </div>
+    <span id="badge" class="badge">连接中</span>
+  </div>
+
+  <div id="tab0">
+    <div class="card">
+      <div class="title"><span>首创专版实盘控制</span><span id="srvTime" style="font-size:11px;color:var(--sub)"></span></div>
+      <div id="acctMeta" style="font-size:13px;color:var(--sub);margin-bottom:10px"></div>
+      <div class="row" style="margin-bottom:12px">
+        <span style="font-size:13px;color:var(--sub)">手数:</span>
+        <div id="lotChips" class="row"></div>
+      </div>
+      <div class="row">
+        <button id="killBtn" class="red" style="flex:1" onclick="toggleKill()">一键急停 KILL</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="title"><span>最近运行日志</span><button class="sec" style="padding:4px 10px;font-size:12px" onclick="load()">刷新</button></div>
+      <div id="logsBox"></div>
     </div>
   </div>
-  <div class="card">
-    <div class="title"><span>自动回测概览</span><span id="btTime" style="font-size:12px;color:#8b949e"></span></div>
-    <div class="grid" id="btGrid"></div>
-    <table><thead><tr><th>日期</th><th>方向</th><th>Gap</th><th>盈亏</th><th>原因</th></tr></thead><tbody id="btBody"></tbody></table>
+
+  <div id="tab1" class="hide">
+    <div class="card">
+      <div class="title"><span>自动回测概览</span><span id="btTime" style="font-size:11px;color:var(--sub)"></span></div>
+      <div class="row" style="margin-bottom:10px">
+        <select id="btDays" style="background:#263142;color:#fff;border:none;border-radius:8px;padding:8px 10px;font-size:14px">
+          <option value="7">近 7 天</option>
+          <option value="30" selected>近 30 天</option>
+          <option value="60">近 60 天</option>
+        </select>
+        <button style="flex:1" id="btBtn" onclick="runBt()">立即刷新自动回测</button>
+      </div>
+      <div class="grid" id="btGrid"></div>
+    </div>
+    <div class="card">
+      <div class="title"><span>逐笔成交明细</span></div>
+      <table><thead><tr><th>日期</th><th>方向</th><th>Gap</th><th>盈亏</th><th>原因</th></tr></thead><tbody id="btBody"></tbody></table>
+    </div>
   </div>
+
+  <div id="tab2" class="hide">
+    <div class="card">
+      <div class="title"><span>苹果手机 (iOS) 安装说明</span></div>
+      <div style="font-size:13px;line-height:1.6;color:var(--sub)">
+        1. 用 iPhone <b>Safari 浏览器</b>打开本页面；<br>
+        2. 点击底部「<b>分享</b>」图标（方框向上箭头）；<br>
+        3. 选择「<b>添加到主屏幕</b>」，即可作为独立全屏 App 使用，无需签名且永久有效。
+      </div>
+    </div>
+  </div>
+
+  <div class="tabbar">
+    <button id="tb0" class="active" onclick="showTab(0)">实盘监控</button>
+    <button id="tb1" onclick="showTab(1)">自动回测</button>
+    <button id="tb2" onclick="showTab(2)">iPhone安装</button>
+  </div>
+
 <script>
 const tok = new URLSearchParams(location.search).get('token') || '';
 const q = tok ? ('?token=' + encodeURIComponent(tok)) : '';
 let killActive = false;
-async function load(){
-  const r = await fetch('/hubstate' + q); const d = await r.json();
-  killActive = d.strategy.kill_active;
-  const b = document.getElementById('badge');
-  b.textContent = killActive ? '已急停 KILL' : (d.strategy.live_state.state || 'IDLE');
-  b.className = 'badge' + (killActive ? ' danger' : '');
-  document.getElementById('killBtn').textContent = killActive ? '解除急停' : '急停 KILL';
-  document.getElementById('acct').textContent = `${d.account.broker} (${d.account.account_masked}) · ${d.strategy.symbol} · ${d.strategy.lots}手 · 参数${d.strategy.params_group}`;
-  const bt = d.backtest;
-  if(bt && bt.summary){
-    const s = bt.summary;
-    document.getElementById('btTime').textContent = bt.updated_at;
-    const cls = s.total_cny >= 0 ? 'pos' : 'neg';
-    document.getElementById('btGrid').innerHTML = `
-      <div class="kv"><div class="k">总盈亏(${bt.lots}手)</div><div class="v ${cls}">${s.total_cny >= 0 ? '+' : ''}${s.total_cny} 元</div></div>
-      <div class="kv"><div class="k">胜率 / 笔数</div><div class="v">${s.win_rate}% (${s.traded_days}笔)</div></div>
-      <div class="kv"><div class="k">最大回撤</div><div class="v">${s.max_drawdown_cny} 元</div></div>
-      <div class="kv"><div class="k">盈亏比 (PF)</div><div class="v">${s.profit_factor}</div></div>`;
-    document.getElementById('btBody').innerHTML = (bt.trades || []).slice(0, 20).map(t => {
-      const c = Number(t.pnl_cny) >= 0 ? 'pos' : 'neg';
-      return `<tr><td>${t.date}</td><td>${t.side_cn}</td><td>${t.gap > 0 ? '+'+t.gap : t.gap}</td><td class="${c}">${t.pnl_cny >= 0 ? '+'+t.pnl_cny : t.pnl_cny}</td><td>${t.exit_reason_cn}</td></tr>`;
-    }).join('');
-  }
+
+function showTab(n){
+  [0,1,2].forEach(i => {
+    document.getElementById('tab'+i).classList.toggle('hide', i !== n);
+    document.getElementById('tb'+i).classList.toggle('active', i === n);
+  });
 }
-async function runBt(){ await fetch('/backtest' + q, {method:'POST', body: JSON.stringify({days:30})}); setTimeout(load, 1500); }
+
+async function load(){
+  try{
+    const r = await fetch('/hubstate' + q); const d = await r.json();
+    killActive = d.strategy.kill_active;
+    const b = document.getElementById('badge');
+    b.textContent = killActive ? '已急停 KILL' : (d.strategy.live_state.state || 'IDLE');
+    b.className = 'badge' + (killActive ? ' danger' : '');
+    const kb = document.getElementById('killBtn');
+    kb.textContent = killActive ? '解除急停 (恢复交易)' : '一键急停 KILL';
+    kb.className = killActive ? 'ok' : 'red';
+    document.getElementById('srvTime').textContent = d.server_time || '';
+    document.getElementById('acctMeta').textContent = `${d.account.broker} (${d.account.account_masked}) · 参数${d.strategy.params_group} (${d.strategy.gap_range}, 止损${d.strategy.stop_points}点)`;
+
+    const curLots = d.strategy.lots || 2;
+    document.getElementById('lotChips').innerHTML = [1,2,3,4,5,6].map(n =>
+      `<button class="chip ${n===curLots?'active':''}" onclick="setLots(${n})">${n}</button>`
+    ).join('');
+
+    const logs = d.recent_logs || [];
+    document.getElementById('logsBox').innerHTML = logs.length
+      ? logs.slice(0,12).map(x => `<div class="logline">${JSON.stringify(x)}</div>`).join('')
+      : '<div style="color:var(--sub);font-size:13px">暂无日志</div>';
+
+    const bt = d.backtest;
+    if(bt && bt.summary){
+      const s = bt.summary;
+      document.getElementById('btTime').textContent = '更新于 ' + bt.updated_at;
+      const cls = s.total_cny >= 0 ? 'pos' : 'neg';
+      document.getElementById('btGrid').innerHTML = `
+        <div class="kv"><div class="k">总盈亏(${bt.lots}手)</div><div class="v ${cls}">${s.total_cny >= 0 ? '+' : ''}${s.total_cny} 元</div></div>
+        <div class="kv"><div class="k">胜率 / 笔数</div><div class="v">${s.win_rate}% (${s.traded_days}笔)</div></div>
+        <div class="kv"><div class="k">最大回撤</div><div class="v">${s.max_drawdown_cny} 元</div></div>
+        <div class="kv"><div class="k">盈亏比 (PF)</div><div class="v">${s.profit_factor}</div></div>`;
+      document.getElementById('btBody').innerHTML = (bt.trades || []).map(t => {
+        const c = Number(t.pnl_cny) >= 0 ? 'pos' : 'neg';
+        return `<tr><td>${t.date}</td><td>${t.side_cn}</td><td>${t.gap > 0 ? '+'+t.gap : t.gap}</td><td class="${c}">${t.pnl_cny >= 0 ? '+'+t.pnl_cny : t.pnl_cny}</td><td>${t.exit_reason_cn}</td></tr>`;
+      }).join('');
+    }
+  }catch(e){}
+}
+async function setLots(n){ await fetch('/lots' + q, {method:'POST', body: JSON.stringify({lots:n})}); load(); }
+async function runBt(){
+  const btn = document.getElementById('btBtn'); btn.textContent = '回测计算中...'; btn.disabled = true;
+  const days = Number(document.getElementById('btDays').value || 30);
+  await fetch('/backtest' + q, {method:'POST', body: JSON.stringify({days})});
+  btn.textContent = '立即刷新自动回测'; btn.disabled = false; load();
+}
 async function toggleKill(){ await fetch((killActive ? '/unkill' : '/kill') + q, {method:'POST'}); load(); }
-load(); setInterval(load, 5000);
+load(); setInterval(load, 4000);
 </script>
 </body>
 </html>"""
+
+PWA_MANIFEST = json.dumps({
+    "name": "棕榈油 09:00 缺口策略 · 首创专版",
+    "short_name": "棕榈油缺口",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#0e131b",
+    "theme_color": "#0e131b",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}, ensure_ascii=False)
+
+PWA_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">'
+    '<rect width="180" height="180" rx="38" fill="#161d29"/>'
+    '<path d="M36 122 L72 86 L102 104 L144 54" stroke="#10b981" stroke-width="14" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+    '<circle cx="144" cy="54" r="10" fill="#3b82f6"/>'
+    '</svg>'
+)
 
 
 def make_handler(rt: HubRuntime):
@@ -329,6 +442,22 @@ def make_handler(rt: HubRuntime):
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if not self._check_auth(parsed):
+                return
+            if parsed.path == "/manifest.json":
+                body = PWA_MANIFEST.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if parsed.path == "/icon.svg":
+                body = PWA_ICON_SVG.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if parsed.path in ("/", "/wallet", "/dashboard"):
                 html = DASHBOARD_HTML.encode("utf-8")
