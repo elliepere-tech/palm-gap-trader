@@ -1,0 +1,21 @@
+name: palm_gap_trader
+description: Standalone mobile client for DCE.p2705 09:00 Palm Gap Strategy (Shouchuang dedicated) with auto-backtest & auto-update.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  path_provider: ^2.1.4
+  open_filex: ^4.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

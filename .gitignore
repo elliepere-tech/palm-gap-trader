@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+palm_gap_strategy/logs/
+palm_gap_strategy/state/
+palm_gap_strategy/data/
+palm_gap_strategy/reports/
+config.shouchuang.json
+flutter_app/.dart_tool/
+flutter_app/build/
+.DS_Store

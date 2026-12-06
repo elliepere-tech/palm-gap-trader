@@ -1,0 +1,13 @@
+{
+  "_说明": "复制为 /etc/palm_gap/config.act.json，填入自己的天勤账号和首创期货资金账号；不要把真实密码提交到 git/聊天。",
+  "auth": {
+    "user": "YOUR_TQ_USER",
+    "password": "YOUR_TQ_PASSWORD"
+  },
+  "account": {
+    "mode": "live",
+    "broker": "B北京首创",
+    "user": "YOUR_ACCOUNT_ID",
+    "password": "YOUR_TRADE_PASSWORD"
+  }
+}

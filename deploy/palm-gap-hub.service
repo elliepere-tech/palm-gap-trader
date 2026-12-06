@@ -1,0 +1,14 @@
+[Unit]
+Description=Palm Gap 09:00 Strategy Hub (Shouchuang Dedicated)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/palm_gap_trader
+ExecStart=/opt/palm_gap_trader/venv/bin/python -m palm_gap_strategy.gap_hub --port 8776 --symbol DCE.p2705 --lots 2 --account-config /etc/palm_gap/config.shouchuang.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
