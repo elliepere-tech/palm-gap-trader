@@ -53,6 +53,13 @@ jobs:
           ss = re.sub(r"(id\s+\"org\.jetbrains\.kotlin\.android\"\s+version\s+\")[0-9.]+(\")", r"\g<1>1.9.24\g<2>", ss)
           open(sp, "w").write(ss)
 
+          root_bg = "android/build.gradle"
+          rbg = open(root_bg).read()
+          mirror = "        maven { url \"https://maven-central.storage-download.googleapis.com/maven2/\" }\n"
+          if "maven-central.storage-download.googleapis.com" not in rbg:
+              rbg = rbg.replace("mavenCentral()", mirror + "        mavenCentral()")
+              open(root_bg, "w").write(rbg)
+
           ks_b64 = os.environ.get("ANDROID_KEYSTORE_BASE64", "").strip()
           ks_pass = os.environ.get("ANDROID_KEYSTORE_PASS", "")
           ks_alias = os.environ.get("ANDROID_KEY_ALIAS", "")
