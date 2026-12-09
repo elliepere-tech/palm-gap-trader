@@ -27,11 +27,18 @@ MIN_RESUME_OI = 10_000.0
 
 
 def delivery_cutoff_date(delivery_year: int, delivery_month: int) -> date:
-    """交割月前一周（交割月 1 日往前推 7 天）。
+    """交割月前第 5 个交易日（按交割月前一自然月的倒数第 5 个工作日计算）。
 
-    从该日期（含）起停止旧合约开仓，自动切换至下年度同月合约（OI >= 10000 后参与）。
+    从该日期（含）起停止旧合约开仓，自动切换至下年度同月合约（OI > 10000 后再开始交易）。
     """
-    return date(delivery_year, delivery_month, 1) - timedelta(days=7)
+    cur = date(delivery_year, delivery_month, 1) - timedelta(days=1)
+    weekdays_found = 0
+    while True:
+        if cur.weekday() < 5:
+            weekdays_found += 1
+            if weekdays_found == 5:
+                return cur
+        cur -= timedelta(days=1)
 
 
 def resolve_slot_symbol(slot: str, day: date) -> str:

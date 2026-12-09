@@ -150,9 +150,9 @@ class SlotRunner:
             self.strategy.mark_skipped("outside_trading_window", f"date={d}")
             return
 
-        if self.oi < MIN_RESUME_OI:
+        if self.oi <= MIN_RESUME_OI:
             self.entry_done = True
-            self.strategy.mark_skipped("wait_oi_10k", f"{self.symbol} oi={self.oi:.0f} < 10000")
+            self.strategy.mark_skipped("wait_oi_10k", f"{self.symbol} oi={self.oi:.0f} <= 10000")
             return
 
         ok_risk, reason = risk.can_trade(self.slot, d)
