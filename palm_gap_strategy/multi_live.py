@@ -413,11 +413,17 @@ class MultiContractLiveRunner:
 
     def _on_0859(self) -> None:
         assert self.day is not None
+        # 08:59 集合竞价撮合出开盘价 O，立即核算 Gap、OI 档位与手数，为 09:00:00 准时发单做好准备
+        vols = {s: float(_finite(self.quotes[s].volume) or 0.0) for s in self.symbols}
+        ois = {s: float(_finite(self.quotes[s].open_interest) or sr.oi) for s, sr in self.slots.items()}
+        dom = pick_dominant_symbol(vols, ois)
+        overrides = load_slot_lots_override()
+
         for s, sr in self.slots.items():
-            if sr.entry_done or sr.pending_signal is not None:
+            if sr.entry_done or sr.pending_signal is not None or sr.strategy is None:
                 continue
             q = self.quotes[s]
-            px = _finite(q.last_price)
+            px = _finite(q.open) or _finite(q.last_price)
             if px is None or px <= 0 or sr.prev_close is None:
                 continue
             if is_at_limit_price(px, _finite(q.upper_limit) or float("nan"), _finite(q.lower_limit) or float("nan")):
@@ -425,12 +431,51 @@ class MultiContractLiveRunner:
                 sr.strategy.mark_skipped("limit_locked_0859", f"px={px}")
                 self.journal.write("skip", symbol=s, reason="limit_locked_0859", px=px)
                 continue
+
+            bid1 = _finite(q.bid_price1)
+            ask1 = _finite(q.ask_price1)
+            if bid1 and ask1 and (ask1 - bid1) > 6.0:
+                sr.entry_done = True
+                sr.strategy.mark_skipped("spread_too_wide_0859", f"bid1={bid1} ask1={ask1}")
+                self.journal.write("skip", symbol=s, reason="spread_too_wide_0859", bid1=bid1, ask1=ask1)
+                continue
+
+            cur_oi = float(_finite(q.open_interest) or sr.oi)
+            sp_now, max_l_now, lbl_now = oi_rule_for(sr.slot, cur_oi)
+            if sp_now is None:
+                sr.entry_done = True
+                sr.strategy.mark_skipped("oi_skip_tier_0859", f"slot={sr.slot} oi={cur_oi:.0f} ({lbl_now})")
+                self.journal.write("skip", symbol=s, reason="oi_skip_tier_0859", oi=cur_oi)
+                continue
+
+            sr.oi = cur_oi
+            sr.stop_points = sp_now
+            sr.tier_max_lots = max_l_now
+            sr.tier_label = lbl_now
+            sr.is_dominant = (s == dom)
+            sr.strategy.params = StrategyParams(
+                name=f"V2_{sr.slot}",
+                gap_min=GAP_MIN,
+                gap_max=GAP_MAX,
+                stop_points=sp_now,
+            )
+            ov = overrides.get(s)
+            if ov is not None:
+                sr.lots = min(ov, max_l_now, 500)
+            if sr.lots <= 0:
+                sr.entry_done = True
+                sr.strategy.mark_skipped("lots_zero_0859", f"ov={ov}")
+                continue
+            sr.strategy.lots = sr.lots
+
             bar0 = Bar(datetime=datetime.combine(self.day, dtime(9, 0)), open=px, high=px, low=px, close=px, contract=s)
             prev = Bar(datetime=datetime.combine(self.day, dtime(9, 0)) - timedelta(minutes=1),
                        open=sr.prev_close, high=sr.prev_close, low=sr.prev_close, close=sr.prev_close, contract=s)
             try:
                 sr.pending_signal = sr.strategy.make_signal(prev, bar0)
-                self.journal.write("auction_signal", symbol=s, gap=sr.pending_signal.gap, side=sr.pending_signal.side.value, lots=sr.lots)
+                self.journal.write("auction_signal", symbol=s, open_0859=px, prev_close=sr.prev_close,
+                                   gap=sr.pending_signal.gap, side=sr.pending_signal.side.value,
+                                   stop=sr.pending_signal.initial_stop, lots=sr.lots)
             except SkipDay as exc:
                 sr.entry_done = True
                 sr.strategy.mark_skipped(exc.reason, exc.detail)
@@ -439,69 +484,72 @@ class MultiContractLiveRunner:
 
     def _on_0900_open(self) -> None:
         assert self.day is not None
-        # 按 09:00 实时成交量重新确认一次主力
-        vols = {s: float(_finite(self.quotes[s].volume) or 0.0) for s in self.symbols}
-        ois = {s: float(_finite(self.quotes[s].open_interest) or sr.oi) for s, sr in self.slots.items()}
-        dom = pick_dominant_symbol(vols, ois)
+        pending_orders = []  # [(symbol, sr, sig, open_px, limit_px, order)]
 
         for s, sr in self.slots.items():
             if sr.entry_done or sr.strategy is None:
                 continue
-            sr.is_dominant = (s == dom)
             q = self.quotes[s]
-            open_px = _finite(q.open) or _finite(q.last_price)
-            if open_px is None or open_px <= 0 or sr.prev_close is None:
-                continue
-            if is_at_limit_price(open_px, _finite(q.upper_limit) or float("nan"), _finite(q.lower_limit) or float("nan")):
-                sr.entry_done = True
-                sr.strategy.mark_skipped("limit_locked_0900", f"open={open_px}")
-                continue
-
-            # 规则第 2 节：盘口价差异常或流动性不足跳过
-            bid1 = _finite(q.bid_price1)
-            ask1 = _finite(q.ask_price1)
-            if bid1 and ask1 and (ask1 - bid1) > 6.0:
-                sr.entry_done = True
-                sr.strategy.mark_skipped("spread_too_wide", f"bid1={bid1} ask1={ask1}")
-                self.journal.write("skip", symbol=s, reason="spread_too_wide", bid1=bid1, ask1=ask1)
-                continue
-
-            # 09:00 按最新 OI 复核一次分档止损
-            cur_oi = float(_finite(q.open_interest) or sr.oi)
-            sp_now, max_l_now, lbl_now = oi_rule_for(sr.slot, cur_oi)
-            if sp_now is None:
-                sr.entry_done = True
-                sr.strategy.mark_skipped("oi_skip_tier_0900", f"slot={sr.slot} oi={cur_oi:.0f} ({lbl_now})")
-                continue
-            sr.oi = cur_oi
-            sr.stop_points = sp_now
-            sr.tier_max_lots = max_l_now
-            sr.tier_label = lbl_now
-            sr.strategy.params = StrategyParams(
-                name=f"V2_{sr.slot}",
-                gap_min=GAP_MIN,
-                gap_max=GAP_MAX,
-                stop_points=sp_now,
-            )
-            bar0 = Bar(datetime=datetime.combine(self.day, dtime(9, 0)), open=open_px, high=open_px, low=open_px, close=open_px, contract=s)
-            prev = Bar(datetime=datetime.combine(self.day, dtime(9, 0)) - timedelta(minutes=1),
-                       open=sr.prev_close, high=sr.prev_close, low=sr.prev_close, close=sr.prev_close, contract=s)
-            try:
-                sig = sr.strategy.make_signal(prev, bar0)
-            except SkipDay as exc:
-                sr.entry_done = True
-                sr.strategy.mark_skipped(exc.reason, exc.detail)
-                self.journal.write("skip", symbol=s, reason=exc.reason, detail=exc.detail)
-                continue
+            sig = sr.pending_signal
+            if sig is not None:
+                open_px = sig.open_0900
+            else:
+                open_px = _finite(q.open) or _finite(q.last_price)
+                if open_px is None or open_px <= 0 or sr.prev_close is None:
+                    continue
+                if is_at_limit_price(open_px, _finite(q.upper_limit) or float("nan"), _finite(q.lower_limit) or float("nan")):
+                    sr.entry_done = True
+                    sr.strategy.mark_skipped("limit_locked_0900", f"open={open_px}")
+                    continue
+                bar0 = Bar(datetime=datetime.combine(self.day, dtime(9, 0)), open=open_px, high=open_px, low=open_px, close=open_px, contract=s)
+                prev = Bar(datetime=datetime.combine(self.day, dtime(9, 0)) - timedelta(minutes=1),
+                           open=sr.prev_close, high=sr.prev_close, low=sr.prev_close, close=sr.prev_close, contract=s)
+                try:
+                    sig = sr.strategy.make_signal(prev, bar0)
+                except SkipDay as exc:
+                    sr.entry_done = True
+                    sr.strategy.mark_skipped(exc.reason, exc.detail)
+                    self.journal.write("skip", symbol=s, reason=exc.reason, detail=exc.detail)
+                    continue
 
             sr.entry_done = True
-            fill_px = self._place_limit_entry(sr, sig.side, open_px, sr.strategy.params.tick_size_for(self.day))
-            if fill_px is None:
+            tick_size = sr.strategy.params.tick_size_for(self.day)
+            direction = "BUY" if sig.side is Side.LONG else "SELL"
+            limit_px = open_px + tick_size if sig.side is Side.LONG else open_px - tick_size
+            order = self.api.insert_order(
+                symbol=sr.symbol,
+                direction=direction,
+                offset="OPEN",
+                volume=sr.lots,
+                limit_price=limit_px,
+            )
+            pending_orders.append((s, sr, sig, open_px, limit_px, order))
+
+        if not pending_orders:
+            return
+
+        # 09:00:00 并发等待所有已发限价单成交（最多 1.2s），未成撤单放弃
+        deadline = time_mod.monotonic() + 1.2
+        while time_mod.monotonic() < deadline:
+            self.api.wait_update(deadline=time_mod.time() + 0.15)
+            if all(o.status == "FINISHED" for _, _, _, _, _, o in pending_orders):
+                break
+
+        for _, _, _, _, _, o in pending_orders:
+            if o.status != "FINISHED":
+                self.api.cancel_order(o)
+        self.api.wait_update(deadline=time_mod.time() + 0.3)
+
+        for s, sr, sig, open_px, limit_px, o in pending_orders:
+            filled = int(o.volume_orign - o.volume_left)
+            if filled <= 0:
                 sr.strategy.mark_skipped("entry_unfilled", f"open={open_px}")
                 self.journal.write("skip", symbol=s, reason="entry_unfilled", open=open_px)
                 continue
-
-            # 规则第 5 节：止损严格锚定 O（open_px），而非 fill_px
+            if filled < sr.lots:
+                sr.lots = filled
+                sr.strategy.lots = filled
+            fill_px = float(_finite(o.trade_price) or limit_px)
             trade = sr.strategy.enter(sig, entry_price=fill_px, entry_time=datetime.combine(self.day, dtime(9, 0)))
             trade.initial_stop = sig.initial_stop
             trade.current_stop = sig.initial_stop
