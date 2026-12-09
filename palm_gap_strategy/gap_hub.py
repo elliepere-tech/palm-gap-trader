@@ -578,7 +578,8 @@ async function load(){
       const cts = ms.contracts || {};
       const slotOv = d.strategy.slot_lots || {};
       const mlEl = document.getElementById('multiList');
-      if(!(document.activeElement && mlEl.contains(document.activeElement))){
+      const typingInMulti = document.activeElement && document.activeElement.tagName === 'INPUT' && mlEl.contains(document.activeElement);
+      if(!typingInMulti){
         mlEl.innerHTML = Object.values(cts).map(c => {
           const domTag = c.is_dominant ? '<span class="tag" style="background:#1d4ed8;color:#fff">主力</span>' : '<span class="tag">非主力</span>';
           const oiW = (Number(c.oi || 0) / 10000).toFixed(1);
@@ -658,15 +659,34 @@ async function load(){
     }
   }catch(e){}
 }
+function toast(msg){
+  let el = document.getElementById('pgToast');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'pgToast';
+    el.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);background:#1d4ed8;color:#fff;padding:8px 16px;border-radius:999px;font-size:13px;font-weight:600;z-index:9999;box-shadow:0 4px 14px rgba(0,0,0,.4)';
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._pgToastT);
+  window._pgToastT = setTimeout(()=>{ el.style.display='none'; }, 1800);
+}
 async function quickSlotLot(sym, val){
-  await fetch('/slot_lots', {method:'POST', headers: hdrs, body: JSON.stringify({symbol: sym, lots: val})});
-  load();
+  if(document.activeElement) document.activeElement.blur();
+  const r = await fetch('/slot_lots', {method:'POST', credentials:'same-origin', headers: hdrs, body: JSON.stringify({symbol: sym, lots: val})});
+  if(!r.ok){ alert('设置失败: HTTP ' + r.status); return; }
+  toast(val === null ? `${sym} 已设为自动` : `${sym} 已设为 ${val} 手`);
+  await load();
 }
 async function setSlotLot(sym, inpId, isAuto){
   const raw = document.getElementById(inpId).value.trim();
   const lots = isAuto || raw === '' ? null : Math.max(0, Math.min(50, Math.floor(Number(raw))));
-  await fetch('/slot_lots', {method:'POST', headers: hdrs, body: JSON.stringify({symbol: sym, lots})});
-  load();
+  if(document.activeElement) document.activeElement.blur();
+  const r = await fetch('/slot_lots', {method:'POST', credentials:'same-origin', headers: hdrs, body: JSON.stringify({symbol: sym, lots})});
+  if(!r.ok){ alert('设置失败: HTTP ' + r.status); return; }
+  toast(lots === null ? `${sym} 已设为自动` : `${sym} 已设为 ${lots} 手`);
+  await load();
 }
 async function saveScaleCfg(){
   const step = Number(document.getElementById('stepIn').value || 5000);
