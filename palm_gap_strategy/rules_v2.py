@@ -23,6 +23,38 @@ DEFAULT_SYMBOLS = ("DCE.p2701", "DCE.p2705", "DCE.p2709")
 SUB_ACCOUNT_BASE = 66667.0
 GAP_MIN = 5.0
 GAP_MAX = 80.0
+MIN_RESUME_OI = 10_000.0
+
+
+def delivery_cutoff_date(delivery_year: int, delivery_month: int) -> date:
+    """交割月前第 2 个交易日（按交割月前一自然月的倒数第 2 个工作日计算）。
+
+    从该日期（含）起停止旧合约开仓，自动切换至下年度同月合约。
+    """
+    first_of_delivery = date(delivery_year, delivery_month, 1)
+    cur = first_of_delivery - timedelta(days=1)
+    weekdays_found = 0
+    while True:
+        if cur.weekday() < 5:
+            weekdays_found += 1
+            if weekdays_found == 2:
+                return cur
+        cur -= timedelta(days=1)
+
+
+def resolve_slot_symbol(slot: str, day: date) -> str:
+    """按日期解析 01/05/09 槽位当前应跟踪的合约代码（交割月前 2 个交易日自动切下年度）。"""
+    m = int(slot)
+    if m not in (1, 5, 9):
+        raise ValueError(f"不支持的月份槽位: {slot}")
+    for y in (day.year, day.year + 1, day.year + 2):
+        if m == 1 and y == day.year:
+            # 1 月合约在当年 1 月已进入交割月，跳过当年直接看次年
+            pass
+        cutoff = delivery_cutoff_date(y, m)
+        if day < cutoff:
+            return f"DCE.p{y % 100:02d}{m:02d}"
+    return f"DCE.p{(day.year + 2) % 100:02d}{m:02d}"
 
 
 def in_trading_window(day: date) -> bool:

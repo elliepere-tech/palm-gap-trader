@@ -24,12 +24,14 @@ from .rules_v2 import (
     DEFAULT_SYMBOLS,
     GAP_MAX,
     GAP_MIN,
+    MIN_RESUME_OI,
     RiskTracker,
     compute_slot_lots,
     contract_month_slot,
     in_trading_window,
     oi_rule_for,
     pick_dominant_symbol,
+    resolve_slot_symbol,
 )
 from .strategy import PalmGapStrategy, SkipDay, is_at_limit_price, round_stop
 
@@ -146,6 +148,11 @@ class SlotRunner:
         if not in_trading_window(d):
             self.entry_done = True
             self.strategy.mark_skipped("outside_trading_window", f"date={d}")
+            return
+
+        if self.oi < MIN_RESUME_OI:
+            self.entry_done = True
+            self.strategy.mark_skipped("wait_oi_10k", f"{self.symbol} oi={self.oi:.0f} < 10000")
             return
 
         ok_risk, reason = risk.can_trade(self.slot, d)
@@ -273,8 +280,26 @@ class MultiContractLiveRunner:
                      sr.strategy.state.value if sr.strategy else "-")
         self.save_state()
 
+    def _ensure_symbol_subscribed(self, sym: str) -> None:
+        if sym not in self.quotes:
+            self.quotes[sym] = self.api.get_quote(sym)
+            self.klines[sym] = self.api.get_kline_serial(sym, 60, 30)
+            self.ticks[sym] = self.api.get_tick_serial(sym, 100)
+
     def _prepare_day(self, d: date) -> None:
         self.day = d
+        # 交割月前 2 个交易日自动切换至下一年度同月合约
+        resolved = {}
+        for old_sym, sr in self.slots.items():
+            new_sym = resolve_slot_symbol(sr.slot, d)
+            if new_sym != old_sym:
+                LOG.info("CONTRACT_ROLL slot=%s old=%s new=%s date=%s", sr.slot, old_sym, new_sym, d)
+                self._ensure_symbol_subscribed(new_sym)
+                sr = SlotRunner(new_sym, LOG)
+            resolved[new_sym] = sr
+        self.slots = resolved
+        self.symbols = list(resolved.keys())
+
         volumes: Dict[str, float] = {}
         ois: Dict[str, float] = {}
         for s, sr in self.slots.items():

@@ -9,9 +9,11 @@ from palm_gap_strategy.rules_v2 import (
     RiskTracker,
     compute_slot_lots,
     contract_month_slot,
+    delivery_cutoff_date,
     in_trading_window,
     oi_rule_for,
     pick_dominant_symbol,
+    resolve_slot_symbol,
 )
 
 
@@ -54,6 +56,13 @@ class TestRulesV2(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("15", reason)
             self.assertTrue(rt.can_trade("05", d)[0])
+
+    def test_delivery_cutoff_and_auto_roll(self):
+        self.assertEqual(delivery_cutoff_date(2027, 1), date(2026, 12, 30))
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 29)), "DCE.p2701")
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 30)), "DCE.p2801")
+        self.assertEqual(resolve_slot_symbol("05", date(2027, 4, 29)), "DCE.p2805")
+        self.assertEqual(resolve_slot_symbol("09", date(2027, 8, 30)), "DCE.p2809")
 
 
 if __name__ == "__main__":
