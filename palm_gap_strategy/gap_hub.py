@@ -412,18 +412,10 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="timeline">
         <div class="step"><div class="t">08:59</div><div class="d">竞价算Gap</div></div>
         <div class="step"><div class="t">09:00</div><div class="d">±1t FAK入场</div></div>
-        <div class="step"><div class="t">盘中</div><div class="d">11点/追踪止损</div></div>
+        <div class="step"><div class="t">盘中</div><div class="d">OI分档/追踪止损</div></div>
         <div class="step"><div class="t">09:05</div><div class="d">时间强平</div></div>
       </div>
-      <div class="row" style="margin-bottom:10px">
-        <span style="font-size:13px;color:var(--sub)">开仓手数:</span>
-        <div id="lotChips" class="row"></div>
-      </div>
-      <div class="row" style="margin-bottom:12px">
-        <input id="customLots" type="number" min="1" max="50" placeholder="自定义手数 (1-50)" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;font-size:13px">
-        <button class="sec" style="padding:8px 14px;font-size:13px" onclick="applyCustomLots()">应用</button>
-      </div>
-      <button id="killBtn" class="red" style="width:100%" onclick="toggleKill()">一键急停 KILL</button>
+      <button id="killBtn" class="red" style="width:100%" onclick="toggleKill()">停止策略（后续交易日不再运行）</button>
     </div>
 
     <div class="card">
@@ -574,12 +566,6 @@ async function load(){
     document.getElementById('subHdr').textContent = `${d.account.broker} (${d.account.account_masked}) · ${d.strategy.symbol}`;
     document.getElementById('acctMeta').textContent = `参数组 ${d.strategy.params_group} (${d.strategy.gap_range} · 初始止损 ${d.strategy.stop_points}点 · 每日1笔)`;
 
-    const curLots = d.strategy.lots || 2;
-    const presetLots = [2,4,6,8,10];
-    document.getElementById('lotChips').innerHTML = presetLots.map(n =>
-      `<button class="chip ${n===curLots?'active':''}" onclick="setLots(${n})">${n}手</button>`
-    ).join('') + (!presetLots.includes(curLots) ? `<span class="badge" style="margin-left:4px">当前 ${curLots}手</span>` : '');
-
     const ms = d.strategy.multi_state;
     if(ms){
       const eq = ms.account || {};
@@ -594,26 +580,37 @@ async function load(){
       const mlEl = document.getElementById('multiList');
       if(!(document.activeElement && mlEl.contains(document.activeElement))){
         mlEl.innerHTML = Object.values(cts).map(c => {
-        const domTag = c.is_dominant ? '<span class="tag" style="background:#1d4ed8;color:#fff">主力</span>' : '<span class="tag">非主力</span>';
-        const oiW = (Number(c.oi || 0) / 10000).toFixed(1);
-        const ov = slotOv[c.symbol];
-        const ovTxt = (ov !== null && ov !== undefined) ? `指定${ov}手` : `自动${c.lots || 0}手`;
-        const inpId = 'lot_' + c.symbol.replace(/[^a-zA-Z0-9]/g, '_');
-        return `<div class="trade-item" style="flex-direction:column;align-items:stretch;gap:6px">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <div>
-              <div style="font-size:13px;font-weight:700">${c.symbol}${domTag} <span class="tag">${ovTxt}</span></div>
-              <div style="font-size:11px;color:var(--sub);margin-top:2px">OI ${oiW}万 (${c.tier_label || '-'}) · 止损 ${c.stop_points ?? '跳过'}点</div>
+          const domTag = c.is_dominant ? '<span class="tag" style="background:#1d4ed8;color:#fff">主力</span>' : '<span class="tag">非主力</span>';
+          const oiW = (Number(c.oi || 0) / 10000).toFixed(1);
+          const ov = slotOv[c.symbol];
+          const isAuto = (ov === null || ov === undefined);
+          const inpId = 'lot_' + c.symbol.replace(/[^a-zA-Z0-9]/g, '_');
+          const chips = [
+            {lbl: '自动', val: null, active: isAuto},
+            {lbl: '停(0)', val: 0, active: !isAuto && ov === 0},
+            {lbl: '1', val: 1, active: !isAuto && ov === 1},
+            {lbl: '2', val: 2, active: !isAuto && ov === 2},
+            {lbl: '4', val: 4, active: !isAuto && ov === 4},
+            {lbl: '6', val: 6, active: !isAuto && ov === 6},
+            {lbl: '8', val: 8, active: !isAuto && ov === 8},
+            {lbl: '10', val: 10, active: !isAuto && ov === 10},
+          ].map(ch => `<button class="chip ${ch.active?'active':''}" style="padding:5px 10px;font-size:12px" onclick="quickSlotLot('${c.symbol}',${ch.val === null ? 'null' : ch.val})">${ch.lbl}</button>`).join('');
+          const curDesc = isAuto ? `自动(${c.lots || 0}手)` : (ov === 0 ? '已停开(0手)' : `固定 ${ov}手`);
+          return `<div style="background:var(--card2);border:1px solid #1e2b3e;border-radius:12px;padding:12px;margin-top:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <div>
+                <div style="font-size:14px;font-weight:700">${c.symbol}${domTag} <span class="tag" style="color:#60a5fa">${curDesc}</span></div>
+                <div style="font-size:11px;color:var(--sub);margin-top:2px">OI ${oiW}万 (${c.tier_label || '-'}) · 止损 ${c.stop_points ?? '跳过'}点</div>
+              </div>
+              <span class="badge">${c.state || 'IDLE'}</span>
             </div>
-            <span class="badge">${c.state || 'IDLE'}</span>
-          </div>
-          <div class="row" style="gap:6px">
-            <input id="${inpId}" type="number" min="0" max="50" value="${ov ?? ''}" placeholder="手数(0=跳过,空=自动)" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:8px;padding:5px 8px;font-size:12px">
-            <button class="sec" style="padding:5px 10px;font-size:12px" onclick="setSlotLot('${c.symbol}','${inpId}',false)">设置</button>
-            <button class="sec" style="padding:5px 10px;font-size:12px" onclick="setSlotLot('${c.symbol}','${inpId}',true)">自动</button>
-          </div>
-        </div>`;
-      }).join('');
+            <div class="row" style="gap:6px;margin-top:8px">${chips}</div>
+            <div class="row" style="gap:6px;margin-top:8px">
+              <input id="${inpId}" type="number" min="0" max="50" value="${isAuto ? '' : ov}" placeholder="自定义手数 (1-50)" style="flex:1;background:#0e141f;color:#fff;border:1px solid var(--bd);border-radius:9px;padding:7px 10px;font-size:12px">
+              <button class="sec" style="padding:7px 14px;font-size:12px" onclick="setSlotLot('${c.symbol}','${inpId}',false)">应用</button>
+            </div>
+          </div>`;
+        }).join('');
       }
     } else {
       document.getElementById('acctEqGrid').innerHTML = '<div style="font-size:12px;color:var(--sub)">等待三合约服务同步权益...</div>';
@@ -661,17 +658,15 @@ async function load(){
     }
   }catch(e){}
 }
-async function setLots(n){ await fetch('/lots', {method:'POST', headers: hdrs, body: JSON.stringify({lots:n})}); load(); }
+async function quickSlotLot(sym, val){
+  await fetch('/slot_lots', {method:'POST', headers: hdrs, body: JSON.stringify({symbol: sym, lots: val})});
+  load();
+}
 async function setSlotLot(sym, inpId, isAuto){
   const raw = document.getElementById(inpId).value.trim();
   const lots = isAuto || raw === '' ? null : Math.max(0, Math.min(50, Math.floor(Number(raw))));
   await fetch('/slot_lots', {method:'POST', headers: hdrs, body: JSON.stringify({symbol: sym, lots})});
   load();
-}
-async function applyCustomLots(){
-  const v = Number(document.getElementById('customLots').value);
-  if(!v || v < 1 || v > 50){ alert('请输入 1~50 的整数手数'); return; }
-  await setLots(Math.floor(v));
 }
 async function saveScaleCfg(){
   const step = Number(document.getElementById('stepIn').value || 5000);
