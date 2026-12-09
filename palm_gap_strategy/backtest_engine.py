@@ -13,7 +13,10 @@ import pandas as pd
 
 from .config import PARAMS_A, PARAM_SETS, STATE_DIR, StrategyParams
 from .models import Bar
+from .rules_v2 import GAP_MAX, GAP_MIN, contract_month_slot, oi_rule_for
 from .strategy import PalmGapStrategy, SkipDay
+
+PARAMS_V2 = StrategyParams(name="V2", gap_min=GAP_MIN, gap_max=GAP_MAX, stop_points=13.0)
 
 BJ_TZ = timezone(timedelta(hours=8))
 CACHE_PATH = STATE_DIR / "backtest_cache.json"
@@ -239,11 +242,11 @@ def fetch_and_run_backtest(
     tq_user: str,
     tq_password: str,
     symbol: str = "DCE.p2705",
-    params_name: str = "A",
-    lots: int = 2,
+    params_name: str = "V2",
+    lots: int = 4,
     days: int = 30,
     trading_days: Optional[int] = None,
-    step_profit_cny: float = 5000.0,
+    step_profit_cny: float = 2000.0,
     save_cache: bool = True,
 ) -> Dict[str, Any]:
     """连接 TqSdk 拉取 1 分钟 K 线并执行回测。
@@ -252,7 +255,7 @@ def fetch_and_run_backtest(
     """
     from tqsdk import TqApi, TqAuth
 
-    params = PARAM_SETS.get(params_name, PARAMS_A)
+    params = PARAMS_V2 if params_name == "V2" else PARAM_SETS.get(params_name, PARAMS_A)
     target_td = trading_days if trading_days and trading_days > 0 else None
     use_sym = "KQ.m@DCE.p" if (target_td and target_td > 30) else symbol
 
@@ -285,6 +288,118 @@ def fetch_and_run_backtest(
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         CACHE_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
+
+
+def fetch_and_run_v2_portfolio_backtest(
+    tq_user: str,
+    tq_password: str,
+    symbols: tuple = ("DCE.p2701", "DCE.p2705", "DCE.p2709"),
+    days: int = 30,
+    step_profit_cny: float = 2000.0,
+    save_cache: bool = True,
+) -> Dict[str, Any]:
+    """按新规则对 1/5/9 三个合约分别独立回测（各自 OI 止损 + 主力4/非主力1）并汇总。"""
+    from tqsdk import TqApi, TqAuth
+
+    api = TqApi(auth=TqAuth(tq_user, tq_password), web_gui=False)
+    dfs: Dict[str, pd.DataFrame] = {}
+    ois: Dict[str, float] = {}
+    vols: Dict[str, float] = {}
+    try:
+        data_len = min(10000, max(3000, days * 380))
+        for sym in symbols:
+            q = api.get_quote(sym)
+            klines = api.get_kline_serial(sym, 60, data_length=data_len)
+            if (klines["datetime"] > 0).sum() == 0:
+                api.wait_update(deadline=time_mod.time() + 10)
+            dfs[sym] = klines.copy()
+            ois[sym] = float(getattr(q, "open_interest", 0.0) or 0.0)
+            vols[sym] = float(getattr(q, "volume", 0.0) or 0.0)
+    finally:
+        api.close()
+
+    dom = max(symbols, key=lambda s: (vols.get(s, 0.0), ois.get(s, 0.0)))
+    all_trades: List[Dict[str, Any]] = []
+    by_contract: Dict[str, Any] = {}
+    total_days_max = 0
+
+    for sym in symbols:
+        slot = contract_month_slot(sym)
+        sp, _, tier_lbl = oi_rule_for(slot, ois.get(sym, 0.0))
+        if sp is None:
+            by_contract[sym] = {"traded_days": 0, "total_cny": 0.0, "lots": 0, "stop": None, "tier": tier_lbl}
+            continue
+        base_lots = 4 if sym == dom else 1
+        p = StrategyParams(name=f"V2_{slot}", gap_min=GAP_MIN, gap_max=GAP_MAX, stop_points=sp)
+        res = run_backtest_df(
+            df=dfs[sym],
+            symbol=sym,
+            params=p,
+            lots=base_lots,
+            days=days,
+            step_profit_cny=step_profit_cny,
+        )
+        total_days_max = max(total_days_max, res["summary"]["total_days"])
+        by_contract[sym] = {
+            "is_dominant": sym == dom,
+            "lots": base_lots,
+            "stop_points": sp,
+            "tier": tier_lbl,
+            "traded_days": res["summary"]["traded_days"],
+            "win_rate": res["summary"]["win_rate"],
+            "total_cny": res["summary"]["total_cny"],
+            "scaled_total_cny": res["summary"]["scaled_total_cny"],
+        }
+        all_trades.extend(res["trades"])
+
+    all_trades.sort(key=lambda x: (x["date"], x["contract"]), reverse=True)
+    wins = [t for t in all_trades if float(t["pnl_cny"]) > 0]
+    losses = [t for t in all_trades if float(t["pnl_cny"]) < 0]
+    tot_cny = round(sum(float(t["pnl_cny"]) for t in all_trades), 1)
+    scaled_cny = round(sum(float(t.get("scaled_pnl_cny", t["pnl_cny"])) for t in all_trades), 1)
+    tot_pts = round(sum(float(t["pnl_points"]) for t in all_trades), 1)
+    gw = sum(float(t["pnl_cny"]) for t in wins)
+    gl = abs(sum(float(t["pnl_cny"]) for t in losses))
+    pf = round(gw / gl, 2) if gl > 0 else (99.99 if gw > 0 else 0.0)
+
+    eq = peak = max_dd = 0.0
+    for t in reversed(all_trades):
+        eq += float(t["pnl_cny"])
+        peak = max(peak, eq)
+        max_dd = max(max_dd, peak - eq)
+
+    out = {
+        "symbol": "三合约组合 (p2701/p2705/p2709)",
+        "params": "V2",
+        "lots": "4/1",
+        "days": days,
+        "trading_days": total_days_max,
+        "updated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "by_contract": by_contract,
+        "summary": {
+            "total_days": total_days_max,
+            "traded_days": len(all_trades),
+            "skipped_days": 0,
+            "wins": len(wins),
+            "losses": len(losses),
+            "flats": len(all_trades) - len(wins) - len(losses),
+            "win_rate": round(len(wins) / len(all_trades) * 100, 1) if all_trades else 0.0,
+            "total_points": tot_pts,
+            "total_cny": tot_cny,
+            "scaled_total_cny": scaled_cny,
+            "final_scaled_lots": "4/1+",
+            "step_profit_cny": step_profit_cny,
+            "max_drawdown_cny": round(max_dd, 1),
+            "profit_factor": pf,
+            "reason_breakdown": {},
+        },
+        "trades": all_trades,
+        "skips": [],
+    }
+    if save_cache:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
 
 
 def load_cached_backtest() -> Optional[Dict[str, Any]]:

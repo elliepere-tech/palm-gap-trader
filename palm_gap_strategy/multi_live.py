@@ -456,6 +456,33 @@ class MultiContractLiveRunner:
                 sr.entry_done = True
                 sr.strategy.mark_skipped("limit_locked_0900", f"open={open_px}")
                 continue
+
+            # 规则第 2 节：盘口价差异常或流动性不足跳过
+            bid1 = _finite(q.bid_price1)
+            ask1 = _finite(q.ask_price1)
+            if bid1 and ask1 and (ask1 - bid1) > 6.0:
+                sr.entry_done = True
+                sr.strategy.mark_skipped("spread_too_wide", f"bid1={bid1} ask1={ask1}")
+                self.journal.write("skip", symbol=s, reason="spread_too_wide", bid1=bid1, ask1=ask1)
+                continue
+
+            # 09:00 按最新 OI 复核一次分档止损
+            cur_oi = float(_finite(q.open_interest) or sr.oi)
+            sp_now, max_l_now, lbl_now = oi_rule_for(sr.slot, cur_oi)
+            if sp_now is None:
+                sr.entry_done = True
+                sr.strategy.mark_skipped("oi_skip_tier_0900", f"slot={sr.slot} oi={cur_oi:.0f} ({lbl_now})")
+                continue
+            sr.oi = cur_oi
+            sr.stop_points = sp_now
+            sr.tier_max_lots = max_l_now
+            sr.tier_label = lbl_now
+            sr.strategy.params = StrategyParams(
+                name=f"V2_{sr.slot}",
+                gap_min=GAP_MIN,
+                gap_max=GAP_MAX,
+                stop_points=sp_now,
+            )
             bar0 = Bar(datetime=datetime.combine(self.day, dtime(9, 0)), open=open_px, high=open_px, low=open_px, close=open_px, contract=s)
             prev = Bar(datetime=datetime.combine(self.day, dtime(9, 0)) - timedelta(minutes=1),
                        open=sr.prev_close, high=sr.prev_close, low=sr.prev_close, close=sr.prev_close, contract=s)

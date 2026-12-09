@@ -64,7 +64,7 @@ class TestBacktestAndHub(unittest.TestCase):
             data = json.loads(raw)
             self.assertEqual(data["account"]["broker"], "B北京首创")
             self.assertTrue(data["account"]["single_account_locked"])
-            self.assertEqual(data["strategy"]["symbol"], "DCE.p2705")
+            self.assertEqual(data["strategy"]["symbol"], "DCE.p2701 / p2705 / p2709")
         finally:
             srv.shutdown()
             srv.server_close()

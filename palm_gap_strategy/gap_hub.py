@@ -18,7 +18,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
-from .backtest_engine import fetch_and_run_backtest, load_cached_backtest
+from .backtest_engine import (
+    fetch_and_run_backtest,
+    fetch_and_run_v2_portfolio_backtest,
+    load_cached_backtest,
+)
 from .config import LOG_DIR, STATE_DIR
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -105,21 +109,21 @@ def save_slot_lot(symbol: str, lots: Optional[int]) -> Dict[str, Optional[int]]:
     return cur
 
 
-def load_scale_config(default_base_lots: int = 2) -> Dict[str, Any]:
+def load_scale_config(default_base_lots: int = 4) -> Dict[str, Any]:
     cfg = {
         "auto_scale_enabled": True,
         "base_lots": default_base_lots,
-        "step_profit_cny": 5000.0,
-        "max_lots": 20,
+        "step_profit_cny": 2000.0,
+        "max_lots": 500,
         "baseline_profit_cny": 0.0,
     }
     if SCALE_CFG_FILE.exists():
         try:
             raw = json.loads(SCALE_CFG_FILE.read_text(encoding="utf-8"))
             cfg["auto_scale_enabled"] = bool(raw.get("auto_scale_enabled", True))
-            cfg["base_lots"] = max(1, min(50, int(raw.get("base_lots", default_base_lots))))
-            cfg["step_profit_cny"] = max(100.0, float(raw.get("step_profit_cny", 5000.0)))
-            cfg["max_lots"] = max(cfg["base_lots"], min(50, int(raw.get("max_lots", 20))))
+            cfg["base_lots"] = max(1, min(500, int(raw.get("base_lots", default_base_lots))))
+            cfg["step_profit_cny"] = max(100.0, float(raw.get("step_profit_cny", 2000.0)))
+            cfg["max_lots"] = max(cfg["base_lots"], min(500, int(raw.get("max_lots", 500))))
             cfg["baseline_profit_cny"] = float(raw.get("baseline_profit_cny", 0.0))
         except Exception:
             pass
@@ -234,14 +238,14 @@ class HubRuntime:
         self.backtest_data: Optional[Dict[str, Any]] = load_cached_backtest()
         self._last_auto_slot: Optional[str] = None
 
-    def trigger_backtest(self, days: int = 30, trading_days: Optional[int] = 600, async_run: bool = False) -> Dict[str, Any]:
+    def trigger_backtest(self, days: int = 30, trading_days: Optional[int] = 600, mode: str = "single", async_run: bool = False) -> Dict[str, Any]:
         if async_run:
-            t = threading.Thread(target=self._run_bt_safe, args=(days, trading_days), daemon=True)
+            t = threading.Thread(target=self._run_bt_safe, args=(days, trading_days, mode), daemon=True)
             t.start()
-            return {"ok": True, "started": True, "days": days, "trading_days": trading_days}
-        return self._run_bt_safe(days, trading_days)
+            return {"ok": True, "started": True, "days": days, "trading_days": trading_days, "mode": mode}
+        return self._run_bt_safe(days, trading_days, mode)
 
-    def _run_bt_safe(self, days: int, trading_days: Optional[int]) -> Dict[str, Any]:
+    def _run_bt_safe(self, days: int, trading_days: Optional[int], mode: str = "single") -> Dict[str, Any]:
         tq_user = self.meta.get("tq_user", "")
         tq_pwd = self.meta.get("tq_password", "")
         if not tq_user or not tq_pwd:
@@ -252,20 +256,30 @@ class HubRuntime:
         self.backtest_running = True
         self.backtest_error = None
         try:
-            res = fetch_and_run_backtest(
-                tq_user=tq_user,
-                tq_password=tq_pwd,
-                symbol=self.symbol,
-                params_name="A",
-                lots=self.lots,
-                days=days,
-                trading_days=trading_days,
-                step_profit_cny=float(self.scale_cfg.get("step_profit_cny", 5000.0)),
-                save_cache=True,
-            )
+            step_cny = float(self.scale_cfg.get("step_profit_cny", 2000.0))
+            if mode == "portfolio":
+                res = fetch_and_run_v2_portfolio_backtest(
+                    tq_user=tq_user,
+                    tq_password=tq_pwd,
+                    days=days,
+                    step_profit_cny=step_cny,
+                    save_cache=True,
+                )
+            else:
+                res = fetch_and_run_backtest(
+                    tq_user=tq_user,
+                    tq_password=tq_pwd,
+                    symbol=self.symbol,
+                    params_name="V2",
+                    lots=4,
+                    days=days,
+                    trading_days=trading_days,
+                    step_profit_cny=step_cny,
+                    save_cache=True,
+                )
             self.backtest_data = res
-            LOG.info("自动回测完成: td=%s traded=%s total_cny=%s",
-                     res.get("trading_days"), res["summary"]["traded_days"], res["summary"]["total_cny"])
+            LOG.info("自动回测完成: mode=%s td=%s traded=%s total_cny=%s",
+                     mode, res.get("trading_days"), res["summary"]["traded_days"], res["summary"]["total_cny"])
             return {"ok": True, "backtest": res}
         except Exception as exc:
             self.backtest_error = str(exc)
@@ -311,11 +325,11 @@ class HubRuntime:
                 "single_account_locked": True,
             },
             "strategy": {
-                "name": "棕榈油 09:00 跳空策略",
-                "symbol": self.symbol,
-                "params_group": "A",
-                "gap_range": "5 <= |gap| < 65",
-                "stop_points": 11.0,
+                "name": "棕榈油 09:00 跳空策略 (v2 三合约)",
+                "symbol": "DCE.p2701 / p2705 / p2709",
+                "params_group": "2026-12-10 版",
+                "gap_range": "5 <= |gap| < 80",
+                "stop_points": "1月10 / 5月8·10·13 / 9月10",
                 "lots": self.lots,
                 "kill_active": KILL_FILE.exists(),
                 "service_active": is_live_service_active(),
@@ -454,7 +468,8 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="title"><span>自动回测净值曲线</span><span id="btTime" style="font-size:11px;color:var(--sub)"></span></div>
       <div class="row" style="margin-bottom:10px">
         <select id="btDays" style="background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:9px 12px;font-size:14px">
-          <option value="30">近 30 天 (p2705)</option>
+          <option value="portfolio">近 30 天 (三合约组合)</option>
+          <option value="30">近 30 天 (p2705单合约)</option>
           <option value="120">120 交易日 (主连)</option>
           <option value="250">250 交易日 (主连)</option>
           <option value="600" selected>600 交易日 (主连)</option>
@@ -610,7 +625,7 @@ async function load(){
     kb.className = killActive ? 'ok' : 'red';
     document.getElementById('srvTime').textContent = d.server_time || '';
     document.getElementById('subHdr').textContent = `${d.account.broker} (${d.account.account_masked}) · ${d.strategy.symbol}`;
-    document.getElementById('acctMeta').textContent = `参数组 ${d.strategy.params_group} (${d.strategy.gap_range} · 初始止损 ${d.strategy.stop_points}点 · 每日1笔)`;
+    document.getElementById('acctMeta').textContent = `${d.strategy.params_group} · ${d.strategy.gap_range} · 每日最多3笔 · 3/1~12/15`;
 
     const ms = d.strategy.multi_state;
     if(ms){
@@ -725,8 +740,14 @@ async function saveScaleCfg(){
 }
 async function runBt(){
   const btn = document.getElementById('btBtn'); btn.textContent = '回测计算中...'; btn.disabled = true;
-  const val = Number(document.getElementById('btDays').value || 600);
-  const body = val > 30 ? {days: 30, trading_days: val} : {days: val};
+  const raw = document.getElementById('btDays').value;
+  let body = {days: 30, trading_days: 600, mode: 'single'};
+  if(raw === 'portfolio'){
+    body = {days: 30, mode: 'portfolio'};
+  } else {
+    const val = Number(raw || 600);
+    body = val > 30 ? {days: 30, trading_days: val, mode: 'single'} : {days: val, mode: 'single'};
+  }
   await fetch('/backtest', {method:'POST', headers: hdrs, body: JSON.stringify(body)});
   btn.textContent = '立即刷新自动回测'; btn.disabled = false; load();
 }
@@ -883,7 +904,8 @@ def make_handler(rt: HubRuntime):
                 days = max(7, min(1200, int(body.get("days", 30))))
                 td_raw = body.get("trading_days")
                 td = max(7, min(800, int(td_raw))) if td_raw is not None else None
-                res = rt.trigger_backtest(days=days, trading_days=td, async_run=False)
+                mode = str(body.get("mode", "single"))
+                res = rt.trigger_backtest(days=days, trading_days=td, mode=mode, async_run=False)
                 self._send_json(200 if res.get("ok") else 400, res)
                 return
             if parsed.path == "/scale_config":
