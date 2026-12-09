@@ -26,6 +26,7 @@ LOG = logging.getLogger("palm_gap.hub")
 
 KILL_FILE = STATE_DIR / "KILL"
 LIVE_STATE_FILE = STATE_DIR / "live_state.json"
+MULTI_STATE_FILE = STATE_DIR / "live_state_multi.json"
 LOTS_FILE = STATE_DIR / "desired_lots.json"
 SCALE_CFG_FILE = STATE_DIR / "profit_scale_config.json"
 LOCK_FILE = STATE_DIR / "hub.lock"
@@ -125,21 +126,22 @@ def compute_live_cumulative_profit() -> Dict[str, Any]:
     total = 0.0
     trade_count = 0
     if LOG_DIR.exists():
-        for f in sorted(LOG_DIR.glob("live_paper_*.jsonl")):
-            try:
-                for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue
-                    if obj.get("event") in ("exit", "trade_exit") and obj.get("pnl_cny") is not None:
-                        total += float(obj["pnl_cny"])
-                        trade_count += 1
-            except Exception:
-                continue
+        for pattern in ("live_multi_*.jsonl", "live_paper_*.jsonl"):
+            for f in sorted(LOG_DIR.glob(pattern)):
+                try:
+                    for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except Exception:
+                            continue
+                        if obj.get("event") in ("exit", "trade_exit") and obj.get("pnl_cny") is not None:
+                            total += float(obj["pnl_cny"])
+                            trade_count += 1
+                except Exception:
+                    continue
     return {"live_log_profit_cny": round(total, 1), "live_trade_count": trade_count}
 
 
@@ -161,10 +163,23 @@ def load_live_state() -> Dict[str, Any]:
     return {"state": "IDLE", "symbol": DEFAULT_SYMBOL, "note": "尚未启动或等待交易日"}
 
 
+def load_multi_state() -> Optional[Dict[str, Any]]:
+    if MULTI_STATE_FILE.exists():
+        try:
+            return json.loads(MULTI_STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return None
+
+
 def load_recent_logs(limit: int = 25) -> List[Dict[str, Any]]:
     if not LOG_DIR.exists():
         return []
-    files = sorted(LOG_DIR.glob("live_paper_*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(
+        list(LOG_DIR.glob("live_multi_*.jsonl")) + list(LOG_DIR.glob("live_paper_*.jsonl")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     events: List[Dict[str, Any]] = []
     for f in files[:3]:
         try:
@@ -284,6 +299,7 @@ class HubRuntime:
                 "kill_active": KILL_FILE.exists(),
                 "service_active": is_live_service_active(),
                 "live_state": live_state,
+                "multi_state": load_multi_state(),
             },
             "profit_scale": self.build_profit_scale_info(),
             "backtest_status": {
@@ -386,6 +402,12 @@ DASHBOARD_HTML = """<!doctype html>
         <button class="sec" style="padding:8px 14px;font-size:13px" onclick="applyCustomLots()">应用</button>
       </div>
       <button id="killBtn" class="red" style="width:100%" onclick="toggleKill()">一键急停 KILL</button>
+    </div>
+
+    <div class="card">
+      <div class="title"><span>账户权益与三合约监控</span><span id="eqBadge" class="badge">v2 三合约</span></div>
+      <div class="grid" id="acctEqGrid" style="margin-bottom:10px"></div>
+      <div id="multiList"></div>
     </div>
 
     <div class="card">
@@ -535,6 +557,32 @@ async function load(){
     document.getElementById('lotChips').innerHTML = presetLots.map(n =>
       `<button class="chip ${n===curLots?'active':''}" onclick="setLots(${n})">${n}手</button>`
     ).join('') + (!presetLots.includes(curLots) ? `<span class="badge" style="margin-left:4px">当前 ${curLots}手</span>` : '');
+
+    const ms = d.strategy.multi_state;
+    if(ms){
+      const eq = ms.account || {};
+      const bal = Number(eq.balance || 0).toLocaleString('zh-CN', {maximumFractionDigits:0});
+      const avail = Number(eq.available || 0).toLocaleString('zh-CN', {maximumFractionDigits:0});
+      const mRatio = ((Number(eq.margin_ratio || 0)) * 100).toFixed(1);
+      document.getElementById('acctEqGrid').innerHTML = `
+        <div class="kv"><div class="k">账户动态权益</div><div class="v" style="color:#60a5fa">${bal} 元</div></div>
+        <div class="kv"><div class="k">可用资金 / 保证金率</div><div class="v">${avail} <span style="font-size:11px;color:var(--sub)">(${mRatio}%)</span></div></div>`;
+      const cts = ms.contracts || {};
+      document.getElementById('multiList').innerHTML = Object.values(cts).map(c => {
+        const domTag = c.is_dominant ? '<span class="tag" style="background:#1d4ed8;color:#fff">主力</span>' : '<span class="tag">非主力</span>';
+        const oiW = (Number(c.oi || 0) / 10000).toFixed(1);
+        return `<div class="trade-item">
+          <div>
+            <div style="font-size:13px;font-weight:700">${c.symbol}${domTag} <span class="tag">${c.lots || 0}手</span></div>
+            <div style="font-size:11px;color:var(--sub);margin-top:2px">OI ${oiW}万 (${c.tier_label || '-'}) · 止损 ${c.stop_points ?? '跳过'}点</div>
+          </div>
+          <span class="badge">${c.state || 'IDLE'}</span>
+        </div>`;
+      }).join('');
+    } else {
+      document.getElementById('acctEqGrid').innerHTML = '<div style="font-size:12px;color:var(--sub)">等待三合约服务同步权益...</div>';
+      document.getElementById('multiList').innerHTML = '';
+    }
 
     const ps = d.profit_scale;
     if(ps){
