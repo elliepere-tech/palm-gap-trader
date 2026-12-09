@@ -27,19 +27,11 @@ MIN_RESUME_OI = 10_000.0
 
 
 def delivery_cutoff_date(delivery_year: int, delivery_month: int) -> date:
-    """交割月前第 2 个交易日（按交割月前一自然月的倒数第 2 个工作日计算）。
+    """交割月前一周（交割月 1 日往前推 7 天）。
 
-    从该日期（含）起停止旧合约开仓，自动切换至下年度同月合约。
+    从该日期（含）起停止旧合约开仓，自动切换至下年度同月合约（OI >= 10000 后参与）。
     """
-    first_of_delivery = date(delivery_year, delivery_month, 1)
-    cur = first_of_delivery - timedelta(days=1)
-    weekdays_found = 0
-    while True:
-        if cur.weekday() < 5:
-            weekdays_found += 1
-            if weekdays_found == 2:
-                return cur
-        cur -= timedelta(days=1)
+    return date(delivery_year, delivery_month, 1) - timedelta(days=7)
 
 
 def resolve_slot_symbol(slot: str, day: date) -> str:
@@ -58,8 +50,8 @@ def resolve_slot_symbol(slot: str, day: date) -> str:
 
 
 def in_trading_window(day: date) -> bool:
-    """每年 3 月 1 日 ~ 12 月 15 日。"""
-    return date(day.year, 3, 1) <= day <= date(day.year, 12, 15)
+    """全年有效。"""
+    return True
 
 
 def contract_month_slot(symbol: str) -> str:

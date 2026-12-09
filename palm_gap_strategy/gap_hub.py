@@ -625,7 +625,7 @@ async function load(){
     kb.className = killActive ? 'ok' : 'red';
     document.getElementById('srvTime').textContent = d.server_time || '';
     document.getElementById('subHdr').textContent = `${d.account.broker} (${d.account.account_masked}) · ${d.strategy.symbol}`;
-    document.getElementById('acctMeta').textContent = `${d.strategy.params_group} · ${d.strategy.gap_range} · 每日最多3笔 · 3/1~12/15`;
+    document.getElementById('acctMeta').textContent = `${d.strategy.params_group} · ${d.strategy.gap_range} · 每日最多3笔 · 全年有效(交割月前1周/OI<1万跳过)`;
 
     const ms = d.strategy.multi_state;
     if(ms){

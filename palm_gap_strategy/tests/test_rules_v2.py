@@ -20,10 +20,8 @@ from palm_gap_strategy.rules_v2 import (
 class TestRulesV2(unittest.TestCase):
     def test_trading_window(self):
         self.assertTrue(in_trading_window(date(2026, 3, 1)))
-        self.assertTrue(in_trading_window(date(2026, 12, 11)))
-        self.assertTrue(in_trading_window(date(2026, 12, 15)))
-        self.assertFalse(in_trading_window(date(2026, 12, 16)))
-        self.assertFalse(in_trading_window(date(2026, 2, 28)))
+        self.assertTrue(in_trading_window(date(2026, 12, 16)))
+        self.assertTrue(in_trading_window(date(2026, 2, 28)))
 
     def test_oi_rules(self):
         self.assertEqual(contract_month_slot("DCE.p2701"), "01")
@@ -58,11 +56,11 @@ class TestRulesV2(unittest.TestCase):
             self.assertTrue(rt.can_trade("05", d)[0])
 
     def test_delivery_cutoff_and_auto_roll(self):
-        self.assertEqual(delivery_cutoff_date(2027, 1), date(2026, 12, 30))
-        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 29)), "DCE.p2701")
-        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 30)), "DCE.p2801")
-        self.assertEqual(resolve_slot_symbol("05", date(2027, 4, 29)), "DCE.p2805")
-        self.assertEqual(resolve_slot_symbol("09", date(2027, 8, 30)), "DCE.p2809")
+        self.assertEqual(delivery_cutoff_date(2027, 1), date(2026, 12, 25))
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 24)), "DCE.p2701")
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 25)), "DCE.p2801")
+        self.assertEqual(resolve_slot_symbol("05", date(2027, 4, 24)), "DCE.p2805")
+        self.assertEqual(resolve_slot_symbol("09", date(2027, 8, 25)), "DCE.p2809")
 
 
 if __name__ == "__main__":
