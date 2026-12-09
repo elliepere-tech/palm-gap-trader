@@ -28,6 +28,7 @@ KILL_FILE = STATE_DIR / "KILL"
 LIVE_STATE_FILE = STATE_DIR / "live_state.json"
 MULTI_STATE_FILE = STATE_DIR / "live_state_multi.json"
 LOTS_FILE = STATE_DIR / "desired_lots.json"
+SLOT_LOTS_FILE = STATE_DIR / "slot_lots.json"
 SCALE_CFG_FILE = STATE_DIR / "profit_scale_config.json"
 LOCK_FILE = STATE_DIR / "hub.lock"
 
@@ -82,6 +83,26 @@ def save_desired_lots(lots: int) -> int:
     LOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     LOTS_FILE.write_text(json.dumps({"lots": lots, "updated_at": datetime.now(BJ_TZ).isoformat()}), encoding="utf-8")
     return lots
+
+
+def load_slot_lots() -> Dict[str, Optional[int]]:
+    res: Dict[str, Optional[int]] = {"DCE.p2701": None, "DCE.p2705": None, "DCE.p2709": None}
+    if SLOT_LOTS_FILE.exists():
+        try:
+            raw = json.loads(SLOT_LOTS_FILE.read_text(encoding="utf-8"))
+            for k, v in raw.items():
+                res[k] = None if v is None else max(0, min(50, int(v)))
+        except Exception:
+            pass
+    return res
+
+
+def save_slot_lot(symbol: str, lots: Optional[int]) -> Dict[str, Optional[int]]:
+    cur = load_slot_lots()
+    cur[symbol] = None if lots is None else max(0, min(50, int(lots)))
+    SLOT_LOTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SLOT_LOTS_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    return cur
 
 
 def load_scale_config(default_base_lots: int = 2) -> Dict[str, Any]:
@@ -300,6 +321,7 @@ class HubRuntime:
                 "service_active": is_live_service_active(),
                 "live_state": live_state,
                 "multi_state": load_multi_state(),
+                "slot_lots": load_slot_lots(),
             },
             "profit_scale": self.build_profit_scale_info(),
             "backtest_status": {
@@ -568,17 +590,31 @@ async function load(){
         <div class="kv"><div class="k">账户动态权益</div><div class="v" style="color:#60a5fa">${bal} 元</div></div>
         <div class="kv"><div class="k">可用资金 / 保证金率</div><div class="v">${avail} <span style="font-size:11px;color:var(--sub)">(${mRatio}%)</span></div></div>`;
       const cts = ms.contracts || {};
-      document.getElementById('multiList').innerHTML = Object.values(cts).map(c => {
+      const slotOv = d.strategy.slot_lots || {};
+      const mlEl = document.getElementById('multiList');
+      if(!(document.activeElement && mlEl.contains(document.activeElement))){
+        mlEl.innerHTML = Object.values(cts).map(c => {
         const domTag = c.is_dominant ? '<span class="tag" style="background:#1d4ed8;color:#fff">主力</span>' : '<span class="tag">非主力</span>';
         const oiW = (Number(c.oi || 0) / 10000).toFixed(1);
-        return `<div class="trade-item">
-          <div>
-            <div style="font-size:13px;font-weight:700">${c.symbol}${domTag} <span class="tag">${c.lots || 0}手</span></div>
-            <div style="font-size:11px;color:var(--sub);margin-top:2px">OI ${oiW}万 (${c.tier_label || '-'}) · 止损 ${c.stop_points ?? '跳过'}点</div>
+        const ov = slotOv[c.symbol];
+        const ovTxt = (ov !== null && ov !== undefined) ? `指定${ov}手` : `自动${c.lots || 0}手`;
+        const inpId = 'lot_' + c.symbol.replace(/[^a-zA-Z0-9]/g, '_');
+        return `<div class="trade-item" style="flex-direction:column;align-items:stretch;gap:6px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <div style="font-size:13px;font-weight:700">${c.symbol}${domTag} <span class="tag">${ovTxt}</span></div>
+              <div style="font-size:11px;color:var(--sub);margin-top:2px">OI ${oiW}万 (${c.tier_label || '-'}) · 止损 ${c.stop_points ?? '跳过'}点</div>
+            </div>
+            <span class="badge">${c.state || 'IDLE'}</span>
           </div>
-          <span class="badge">${c.state || 'IDLE'}</span>
+          <div class="row" style="gap:6px">
+            <input id="${inpId}" type="number" min="0" max="50" value="${ov ?? ''}" placeholder="手数(0=跳过,空=自动)" style="flex:1;background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:8px;padding:5px 8px;font-size:12px">
+            <button class="sec" style="padding:5px 10px;font-size:12px" onclick="setSlotLot('${c.symbol}','${inpId}',false)">设置</button>
+            <button class="sec" style="padding:5px 10px;font-size:12px" onclick="setSlotLot('${c.symbol}','${inpId}',true)">自动</button>
+          </div>
         </div>`;
       }).join('');
+      }
     } else {
       document.getElementById('acctEqGrid').innerHTML = '<div style="font-size:12px;color:var(--sub)">等待三合约服务同步权益...</div>';
       document.getElementById('multiList').innerHTML = '';
@@ -626,6 +662,12 @@ async function load(){
   }catch(e){}
 }
 async function setLots(n){ await fetch('/lots', {method:'POST', headers: hdrs, body: JSON.stringify({lots:n})}); load(); }
+async function setSlotLot(sym, inpId, isAuto){
+  const raw = document.getElementById(inpId).value.trim();
+  const lots = isAuto || raw === '' ? null : Math.max(0, Math.min(50, Math.floor(Number(raw))));
+  await fetch('/slot_lots', {method:'POST', headers: hdrs, body: JSON.stringify({symbol: sym, lots})});
+  load();
+}
 async function applyCustomLots(){
   const v = Number(document.getElementById('customLots').value);
   if(!v || v < 1 || v > 50){ alert('请输入 1~50 的整数手数'); return; }
@@ -828,6 +870,16 @@ def make_handler(rt: HubRuntime):
                 lots = save_desired_lots(int(body.get("lots", rt.lots)))
                 rt.lots = lots
                 self._send_json(200, {"ok": True, "lots": lots})
+                return
+            if parsed.path == "/slot_lots":
+                sym = str(body.get("symbol", "")).strip()
+                if not sym:
+                    self._send_json(400, {"ok": False, "error": "missing_symbol"})
+                    return
+                raw_lots = body.get("lots")
+                val = None if raw_lots is None else int(raw_lots)
+                res = save_slot_lot(sym, val)
+                self._send_json(200, {"ok": True, "slot_lots": res})
                 return
             self._send_json(404, {"ok": False, "error": "not_found"})
 

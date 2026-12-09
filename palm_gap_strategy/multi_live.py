@@ -39,6 +39,20 @@ KILL_FILE = STATE_DIR / "KILL"
 MULTI_STATE_FILE = STATE_DIR / "live_state_multi.json"
 LEGACY_STATE_FILE = STATE_DIR / "live_state.json"
 RISK_STATE_FILE = STATE_DIR / "risk_v2_state.json"
+SLOT_LOTS_FILE = STATE_DIR / "slot_lots.json"
+
+
+def load_slot_lots_override() -> Dict[str, Optional[int]]:
+    if SLOT_LOTS_FILE.exists():
+        try:
+            raw = json.loads(SLOT_LOTS_FILE.read_text(encoding="utf-8"))
+            out: Dict[str, Optional[int]] = {}
+            for k, v in raw.items():
+                out[k] = None if v is None else max(0, min(50, int(v)))
+            return out
+        except Exception:
+            pass
+    return {}
 
 
 def bj_now() -> datetime:
@@ -272,30 +286,36 @@ class MultiContractLiveRunner:
         acct = self._refresh_account_snapshot()
         avail = acct.get("available", 200000.0)
         used_ratio = acct.get("margin_ratio", 0.0)
+        overrides = load_slot_lots_override()
 
         for s, sr in self.slots.items():
             sr.is_dominant = (s == dom)
             if sr.entry_done or sr.stop_points is None:
                 sr.lots = 0
                 continue
-            q = self.quotes[s]
-            px = float(_finite(q.last_price) or sr.prev_close or 8500.0)
-            margin_per_lot = px * 10.0 * 0.10  # 保守按 10% 预估
-            slot_risk = self.risk.slots[sr.slot]
-            sr.lots = compute_slot_lots(
-                is_dominant=sr.is_dominant,
-                oi=sr.oi,
-                tier_max_lots=sr.tier_max_lots,
-                trading_days_done=slot_risk.trading_days,
-                sub_equity=slot_risk.equity,
-                available_margin=avail,
-                margin_per_lot=margin_per_lot,
-                used_margin_ratio=used_ratio,
-            )
+            ov = overrides.get(s)
+            if ov is not None:
+                sr.lots = min(ov, sr.tier_max_lots, 500)
+            else:
+                q = self.quotes[s]
+                px = float(_finite(q.last_price) or sr.prev_close or 8500.0)
+                margin_per_lot = px * 10.0 * 0.10  # 保守按 10% 预估
+                slot_risk = self.risk.slots[sr.slot]
+                sr.lots = compute_slot_lots(
+                    is_dominant=sr.is_dominant,
+                    oi=sr.oi,
+                    tier_max_lots=sr.tier_max_lots,
+                    trading_days_done=slot_risk.trading_days,
+                    sub_equity=slot_risk.equity,
+                    available_margin=avail,
+                    margin_per_lot=margin_per_lot,
+                    used_margin_ratio=used_ratio,
+                )
             sr.strategy.lots = max(1, sr.lots)
             if sr.lots <= 0:
                 sr.entry_done = True
-                sr.strategy.mark_skipped("margin_or_oi_zero", f"oi={sr.oi:.0f} used_ratio={used_ratio:.2%}")
+                reason = "manual_lots_zero" if ov == 0 else "margin_or_oi_zero"
+                sr.strategy.mark_skipped(reason, f"oi={sr.oi:.0f} used_ratio={used_ratio:.2%}")
         self.save_state()
 
     def _place_limit_entry(self, sr: SlotRunner, side: Side, open_px: float, tick_size: float) -> Optional[float]:
