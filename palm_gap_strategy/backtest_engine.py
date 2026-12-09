@@ -167,8 +167,10 @@ def run_backtest_df(
     max_dd = 0.0
     # 模拟“每满 step_profit_cny 加 1 手”的复利累计盈利
     scaled_eq = 0.0
+    scaled_peak = 0.0
+    scaled_max_dd = 0.0
     cur_scaled_lots = lots
-    for t in trades_obj:
+    for idx_t, t in enumerate(trades_obj):
         eq += t.pnl_cny or 0.0
         if eq > peak:
             peak = eq
@@ -176,7 +178,15 @@ def run_backtest_df(
         if dd > max_dd:
             max_dd = dd
 
-        scaled_eq += (t.pnl_points or 0.0) * 10.0 * cur_scaled_lots
+        s_pnl = round((t.pnl_points or 0.0) * 10.0 * cur_scaled_lots, 1)
+        trades_out[idx_t]["scaled_lots"] = cur_scaled_lots
+        trades_out[idx_t]["scaled_pnl_cny"] = s_pnl
+        scaled_eq += s_pnl
+        if scaled_eq > scaled_peak:
+            scaled_peak = scaled_eq
+        s_dd = scaled_peak - scaled_eq
+        if s_dd > scaled_max_dd:
+            scaled_max_dd = s_dd
         if step_profit_cny > 0:
             cur_scaled_lots = max(lots, lots + max(0, int(scaled_eq // step_profit_cny)))
 
@@ -213,6 +223,7 @@ def run_backtest_df(
             "total_points": tot_pts,
             "total_cny": tot_cny,
             "scaled_total_cny": round(scaled_eq, 1),
+            "scaled_max_drawdown_cny": round(scaled_max_dd, 1),
             "final_scaled_lots": cur_scaled_lots,
             "step_profit_cny": step_profit_cny,
             "max_drawdown_cny": round(max_dd, 1),

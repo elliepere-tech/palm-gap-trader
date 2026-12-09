@@ -461,6 +461,11 @@ DASHBOARD_HTML = """<!doctype html>
         </select>
         <button style="flex:1" id="btBtn" onclick="runBt()">立即刷新自动回测</button>
       </div>
+      <div class="row" style="margin-bottom:10px">
+        <span style="font-size:12px;color:var(--sub)">回测模式:</span>
+        <button id="btModeFixed" class="chip" onclick="setBtMode('fixed')">固定手数</button>
+        <button id="btModeScaled" class="chip active" onclick="setBtMode('scaled')">自动复利(满阶梯+1手)</button>
+      </div>
       <div class="grid" id="btGrid"></div>
       <div class="chart-wrap" id="eqChart"></div>
     </div>
@@ -495,6 +500,15 @@ if(urlTok){
 const tok = urlTok || localStorage.getItem('pg_tok') || '';
 const hdrs = tok ? {'Authorization': 'Bearer ' + tok} : {};
 let killActive = false;
+let btMode = 'scaled';
+let lastHubData = null;
+
+function setBtMode(m){
+  btMode = m;
+  document.getElementById('btModeFixed').classList.toggle('active', m === 'fixed');
+  document.getElementById('btModeScaled').classList.toggle('active', m === 'scaled');
+  if(lastHubData && lastHubData.backtest) renderBacktestSection(lastHubData.backtest);
+}
 
 function showTab(n){
   [0,1,2].forEach(i => {
@@ -503,13 +517,17 @@ function showTab(n){
   });
 }
 
-function renderEquityChart(trades){
+function renderEquityChart(trades, mode){
   const box = document.getElementById('eqChart');
   if(!trades || !trades.length){ box.innerHTML = '<div style="color:var(--sub);font-size:12px">暂无曲线数据</div>'; return; }
   const asc = [...trades].reverse();
   let eq = 0;
   const pts = [0];
-  for(const t of asc){ eq += Number(t.pnl_cny || 0); pts.push(eq); }
+  for(const t of asc){
+    const v = (mode === 'scaled' && t.scaled_pnl_cny !== undefined) ? Number(t.scaled_pnl_cny) : Number(t.pnl_cny || 0);
+    eq += v;
+    pts.push(eq);
+  }
   const minV = Math.min(...pts, 0), maxV = Math.max(...pts, 100);
   const span = Math.max(maxV - minV, 1);
   const w = 320, h = 110, pad = 10;
@@ -522,9 +540,10 @@ function renderEquityChart(trades){
   const area = line + ` L${coords[coords.length-1][0]},${h-pad} L${coords[0][0]},${h-pad} Z`;
   const zeroY = (h - pad - ((0 - minV) / span) * (h - pad * 2)).toFixed(1);
   const color = eq >= 0 ? '#10b981' : '#ef4444';
+  const modeTxt = mode === 'scaled' ? '复利净值曲线' : '固定手数曲线';
   box.innerHTML = `
     <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--sub);margin-bottom:4px">
-      <span>累计净值曲线 (${asc.length}笔)</span>
+      <span>${modeTxt} (${asc.length}笔)</span>
       <span style="color:${color};font-weight:700">${eq>=0?'+':''}${eq.toFixed(0)} 元</span>
     </div>
     <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:110px;display:block">
@@ -535,16 +554,42 @@ function renderEquityChart(trades){
     </svg>`;
 }
 
-function renderSummaryGrid(elId, bt){
+function renderSummaryGrid(elId, bt, mode){
   const s = bt.summary;
-  const cls = s.total_cny >= 0 ? 'pos' : 'neg';
-  const scCls = (s.scaled_total_cny || 0) >= 0 ? 'pos' : 'neg';
+  const isScaled = (mode === 'scaled' && s.scaled_total_cny !== undefined);
+  const tot = isScaled ? s.scaled_total_cny : s.total_cny;
+  const dd = isScaled ? (s.scaled_max_drawdown_cny ?? s.max_drawdown_cny) : s.max_drawdown_cny;
+  const cls = tot >= 0 ? 'pos' : 'neg';
   const tdLabel = bt.trading_days ? `${bt.trading_days}交易日` : `${bt.days}天`;
+  const lotsTitle = isScaled ? `复利(${bt.lots}→${s.final_scaled_lots||bt.lots}手)` : `固定${bt.lots}手`;
   document.getElementById(elId).innerHTML = `
-    <div class="kv"><div class="k">固定${bt.lots}手盈亏 (${tdLabel})</div><div class="v ${cls}">${s.total_cny >= 0 ? '+' : ''}${s.total_cny} 元</div></div>
+    <div class="kv"><div class="k">${lotsTitle}盈亏 (${tdLabel})</div><div class="v ${cls}">${tot >= 0 ? '+' : ''}${tot} 元</div></div>
     <div class="kv"><div class="k">胜率 / 笔数</div><div class="v">${s.win_rate}% <span style="font-size:12px;color:var(--sub)">(${s.traded_days}笔)</span></div></div>
-    <div class="kv"><div class="k">最大回撤</div><div class="v" style="color:var(--warn)">${s.max_drawdown_cny} 元</div></div>
-    <div class="kv"><div class="k">盈亏比 / 复利模拟</div><div class="v"><span style="color:#60a5fa">${s.profit_factor}</span> <span class="${scCls}" style="font-size:11px">(${(s.scaled_total_cny||0)>=0?'+':''}${s.scaled_total_cny||0}元/${s.final_scaled_lots||bt.lots}手)</span></div></div>`;
+    <div class="kv"><div class="k">最大回撤</div><div class="v" style="color:var(--warn)">${dd} 元</div></div>
+    <div class="kv"><div class="k">盈亏比 (PF)</div><div class="v" style="color:#60a5fa">${s.profit_factor}</div></div>`;
+}
+
+function renderBacktestSection(bt){
+  document.getElementById('btTime').textContent = `${bt.symbol} · 更新于 ${bt.updated_at}`;
+  renderSummaryGrid('miniBtGrid', bt, btMode);
+  renderSummaryGrid('btGrid', bt, btMode);
+  renderEquityChart(bt.trades || [], btMode);
+  const allTrades = bt.trades || [];
+  document.getElementById('tradeCnt').textContent = `显示最近 ${Math.min(60, allTrades.length)} / 共 ${allTrades.length} 笔`;
+  document.getElementById('btList').innerHTML = allTrades.slice(0, 60).map(t => {
+    const useScaled = (btMode === 'scaled' && t.scaled_pnl_cny !== undefined);
+    const pnl = useScaled ? Number(t.scaled_pnl_cny) : Number(t.pnl_cny);
+    const lotShow = useScaled ? (t.scaled_lots || t.lots) : t.lots;
+    const c = pnl >= 0 ? 'pos' : 'neg';
+    const sc = t.side === 'long' ? 'color:#f87171' : 'color:#34d399';
+    return `<div class="trade-item">
+      <div>
+        <div style="font-size:13px;font-weight:600">${t.date} <span style="${sc}">${t.side_cn}</span><span class="tag">${lotShow}手</span><span class="tag">Gap ${t.gap > 0 ? '+'+t.gap : t.gap}</span></div>
+        <div style="font-size:11px;color:var(--sub);margin-top:3px">开 ${t.entry_price} → 平 ${t.exit_price} · ${t.exit_reason_cn} (${t.bars_held}m)</div>
+      </div>
+      <div class="${c}" style="font-size:15px;font-weight:700">${pnl >= 0 ? '+'+pnl : pnl}元</div>
+    </div>`;
+  }).join('');
 }
 
 async function load(){
@@ -552,6 +597,7 @@ async function load(){
     const r = await fetch('/hubstate', {headers: hdrs});
     if(r.status === 401 || r.status === 403){ document.getElementById('badge').textContent = '鉴权失败'; return; }
     const d = await r.json();
+    lastHubData = d;
     const svcActive = d.strategy.service_active !== undefined ? d.strategy.service_active : !d.strategy.kill_active;
     killActive = d.strategy.kill_active || !svcActive;
     const b = document.getElementById('badge');
@@ -638,24 +684,7 @@ async function load(){
 
     const bt = d.backtest;
     if(bt && bt.summary){
-      document.getElementById('btTime').textContent = `${bt.symbol} · 更新于 ${bt.updated_at}`;
-      renderSummaryGrid('miniBtGrid', bt);
-      renderSummaryGrid('btGrid', bt);
-      renderEquityChart(bt.trades || []);
-      const allTrades = bt.trades || [];
-      document.getElementById('tradeCnt').textContent = `显示最近 ${Math.min(60, allTrades.length)} / 共 ${allTrades.length} 笔`;
-      document.getElementById('btList').innerHTML = allTrades.slice(0, 60).map(t => {
-        const pnl = Number(t.pnl_cny);
-        const c = pnl >= 0 ? 'pos' : 'neg';
-        const sc = t.side === 'long' ? 'color:#f87171' : 'color:#34d399';
-        return `<div class="trade-item">
-          <div>
-            <div style="font-size:13px;font-weight:600">${t.date} <span style="${sc}">${t.side_cn}</span><span class="tag">Gap ${t.gap > 0 ? '+'+t.gap : t.gap}</span></div>
-            <div style="font-size:11px;color:var(--sub);margin-top:3px">开 ${t.entry_price} → 平 ${t.exit_price} · ${t.exit_reason_cn} (${t.bars_held}m)</div>
-          </div>
-          <div class="${c}" style="font-size:15px;font-weight:700">${pnl >= 0 ? '+'+pnl : pnl}元</div>
-        </div>`;
-      }).join('');
+      renderBacktestSection(bt);
     }
   }catch(e){}
 }
