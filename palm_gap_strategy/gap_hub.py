@@ -888,6 +888,8 @@ def make_handler(rt: HubRuntime):
                 html = DASHBOARD_HTML.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Pragma", "no-cache")
                 self.send_header("X-Robots-Tag", "noindex, nofollow")
                 if getattr(self, "_matched_query_token", False) and rt.token:
                     self.send_header("Set-Cookie", f"pg_tok={rt.token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
