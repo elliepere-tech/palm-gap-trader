@@ -20,6 +20,7 @@ from tqsdk import TqAccount, TqApi, TqAuth, TqKq
 
 from .config import LOG_DIR, STATE_DIR, StrategyParams
 from .models import Bar, ExitReason, Side
+from .night_auction import NightAuctionManager
 from .rules_v2 import (
     DEFAULT_SYMBOLS,
     MIN_RESUME_OI,
@@ -42,6 +43,9 @@ MULTI_STATE_FILE = STATE_DIR / "live_state_multi.json"
 LEGACY_STATE_FILE = STATE_DIR / "live_state.json"
 RISK_STATE_FILE = STATE_DIR / "risk_v2_state.json"
 SLOT_LOTS_FILE = STATE_DIR / "slot_lots.json"
+AUCTION_CFG_FILE = STATE_DIR / "config.wallet.json"
+AUCTION_STATE_FILE = STATE_DIR / "auction_state.json"
+AUCTION_CMD_FILE = STATE_DIR / "auction_cmd.json"
 
 
 def load_slot_lots_override() -> Dict[str, Optional[int]]:
@@ -219,7 +223,18 @@ class MultiContractLiveRunner:
         self.day: Optional[date] = None
         self._stop_flag = False
         self._last_state_save = 0.0
+        self._last_auction_save = 0.0
         self._last_acct_snapshot: Dict[str, Any] = {}
+        self.night_auction = NightAuctionManager(
+            cfg_path=str(AUCTION_CFG_FILE),
+            broker_label="B北京首创 (10****1808)",
+            mode=("live" if live_mode else "sim"),
+        )
+        self.night_auction.bind_api(
+            self.api,
+            broker_label="B北京首创 (10****1808)",
+            mode=("live" if live_mode else "sim"),
+        )
 
     def _refresh_account_snapshot(self) -> Dict[str, Any]:
         try:
@@ -680,6 +695,31 @@ class MultiContractLiveRunner:
                 self.risk.record_trade(sr.risk_key, self.day, tr.pnl_cny)
                 self.journal.write("exit", symbol=s, reason="force_0905", fill=fill, pnl_cny=tr.pnl_cny, lots=sr.lots)
 
+    def _save_auction_state(self) -> None:
+        try:
+            snap = self.night_auction.snapshot()
+            AUCTION_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            AUCTION_STATE_FILE.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _process_auction_cmd(self) -> None:
+        if not AUCTION_CMD_FILE.exists():
+            return
+        try:
+            cmd = json.loads(AUCTION_CMD_FILE.read_text(encoding="utf-8"))
+            AUCTION_CMD_FILE.unlink(missing_ok=True)
+            act = str(cmd.get("action", "")).strip()
+            if act == "start":
+                self.night_auction.start(session=cmd.get("session"))
+            elif act == "stop":
+                self.night_auction.stop(session=cmd.get("session"))
+            elif act == "config":
+                self.night_auction.save_config(cmd.get("payload") or {})
+            self._save_auction_state()
+        except Exception as exc:
+            LOG.warning("处理夜盘竞价指令失败: %s", exc)
+
     def run_continuous(self) -> None:
         def _sig(_signum, _frame):
             self._stop_flag = True
@@ -714,6 +754,15 @@ class MultiContractLiveRunner:
                 if time_mod.monotonic() - self._last_state_save > 10.0:
                     self._last_state_save = time_mod.monotonic()
                     self.save_state()
+
+                self._process_auction_cmd()
+                try:
+                    self.night_auction.step()
+                except Exception as exc:
+                    LOG.warning("夜盘竞价 step 异常: %s", exc)
+                if time_mod.monotonic() - self._last_auction_save > 1.0:
+                    self._last_auction_save = time_mod.monotonic()
+                    self._save_auction_state()
         finally:
             self.save_state()
             self.api.close()

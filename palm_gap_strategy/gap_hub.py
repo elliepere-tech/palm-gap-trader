@@ -24,6 +24,7 @@ from .backtest_engine import (
     load_cached_backtest,
 )
 from .config import LOG_DIR, STATE_DIR
+from .night_auction import NightAuctionManager, WALLET_DASH_HTML
 from .rules_v2 import DEFAULT_SYMBOLS, OI_SYMBOLS, PALM_SYMBOLS
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -36,6 +37,9 @@ LOTS_FILE = STATE_DIR / "desired_lots.json"
 SLOT_LOTS_FILE = STATE_DIR / "slot_lots.json"
 SCALE_CFG_FILE = STATE_DIR / "profit_scale_config.json"
 LOCK_FILE = STATE_DIR / "hub.lock"
+AUCTION_CFG_FILE = STATE_DIR / "config.wallet.json"
+AUCTION_STATE_FILE = STATE_DIR / "auction_state.json"
+AUCTION_CMD_FILE = STATE_DIR / "auction_cmd.json"
 
 DEFAULT_SYMBOL = "DCE.p2705"
 DEFAULT_BROKER = "B北京首创"
@@ -412,9 +416,16 @@ DASHBOARD_HTML = """<!doctype html>
     .tabbar button.active{color:#60a5fa}
     .hide{display:none}
     .logline{font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px;color:var(--sub);padding:5px 0;border-bottom:1px dashed #1e293b;word-break:break-all}
+    .swbar{display:flex;gap:8px;margin-bottom:12px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:4px}
+    .swbar a{flex:1;text-align:center;text-decoration:none;color:var(--sub);padding:9px 8px;border-radius:9px;font-size:13px;font-weight:600}
+    .swbar a.active{background:var(--pri);color:#fff}
   </style>
 </head>
 <body>
+  <div class="swbar">
+    <a href="/" class="active">早盘缺口 (09:00)</a>
+    <a href="/wallet">夜盘竞价 (20:55)</a>
+  </div>
   <div class="hdr">
     <div>
       <h1>棕榈油 09:00 缺口策略</h1>
@@ -884,7 +895,34 @@ def make_handler(rt: HubRuntime):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if parsed.path in ("/", "/wallet", "/dashboard"):
+            if parsed.path in ("/wallet", "/wallet/"):
+                html = WALLET_DASH_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("X-Robots-Tag", "noindex, nofollow")
+                if getattr(self, "_matched_query_token", False) and rt.token:
+                    self.send_header("Set-Cookie", f"pg_tok={rt.token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+                return
+            if parsed.path in ("/api/auction/status", "/api/status"):
+                if AUCTION_STATE_FILE.exists():
+                    try:
+                        self._send_json(200, json.loads(AUCTION_STATE_FILE.read_text(encoding="utf-8")))
+                        return
+                    except Exception:
+                        pass
+                na = NightAuctionManager(
+                    cfg_path=str(AUCTION_CFG_FILE),
+                    broker_label=f"{rt.meta['broker']} ({rt.meta['account_masked']})",
+                    mode=rt.meta.get("mode", "live"),
+                )
+                self._send_json(200, na.snapshot())
+                return
+            if parsed.path in ("/", "/dashboard"):
                 html = DASHBOARD_HTML.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -946,6 +984,29 @@ def make_handler(rt: HubRuntime):
                 lots = save_desired_lots(int(body.get("lots", rt.lots)))
                 rt.lots = lots
                 self._send_json(200, {"ok": True, "lots": lots})
+                return
+            if parsed.path in ("/api/auction/start", "/auction/start"):
+                AUCTION_CMD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                AUCTION_CMD_FILE.write_text(json.dumps({"action": "start", "session": body.get("session")}), encoding="utf-8")
+                time_mod.sleep(0.45)
+                snap = json.loads(AUCTION_STATE_FILE.read_text(encoding="utf-8")) if AUCTION_STATE_FILE.exists() else {}
+                self._send_json(200, {"ok": True, "night_auction": snap})
+                return
+            if parsed.path in ("/api/auction/stop", "/auction/stop"):
+                AUCTION_CMD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                AUCTION_CMD_FILE.write_text(json.dumps({"action": "stop", "session": body.get("session")}), encoding="utf-8")
+                time_mod.sleep(0.45)
+                snap = json.loads(AUCTION_STATE_FILE.read_text(encoding="utf-8")) if AUCTION_STATE_FILE.exists() else {}
+                self._send_json(200, {"ok": True, "night_auction": snap})
+                return
+            if parsed.path in ("/api/auction/config", "/auction/config"):
+                na = NightAuctionManager(cfg_path=str(AUCTION_CFG_FILE))
+                ok_cfg, msg_cfg = na.save_config(body)
+                if ok_cfg:
+                    AUCTION_CMD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    AUCTION_CMD_FILE.write_text(json.dumps({"action": "config", "payload": body}), encoding="utf-8")
+                    time_mod.sleep(0.45)
+                self._send_json(200 if ok_cfg else 400, {"ok": ok_cfg, "error": ("" if ok_cfg else msg_cfg), "message": msg_cfg})
                 return
             if parsed.path == "/slot_lots":
                 sym = str(body.get("symbol", "")).strip()

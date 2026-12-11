@@ -1,0 +1,11 @@
+{
+  "note": "每日夜盘前(20:55前)可按品种修改 buy_offset(相对昨收买开偏离) 和 sell_offset(相对昨收卖开偏离)",
+  "targets": [
+    { "symbol": "DCE.y2701", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 },
+    { "symbol": "DCE.y2705", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 },
+    { "symbol": "DCE.y2709", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 },
+    { "symbol": "DCE.p2701", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 },
+    { "symbol": "DCE.p2705", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 },
+    { "symbol": "DCE.p2709", "enabled": true, "buy_offset": -40, "sell_offset": 20, "step_points": 2, "lots_per_level": 5, "levels": 5 }
+  ]
+}
