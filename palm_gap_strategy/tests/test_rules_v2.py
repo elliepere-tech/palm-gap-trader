@@ -10,10 +10,12 @@ from palm_gap_strategy.rules_v2 import (
     compute_slot_lots,
     contract_month_slot,
     delivery_cutoff_date,
+    gap_range_for,
     in_trading_window,
     oi_rule_for,
     pick_dominant_symbol,
     resolve_slot_symbol,
+    symbol_product,
 )
 
 
@@ -65,6 +67,22 @@ class TestRulesV2(unittest.TestCase):
         self.assertEqual(resolve_slot_symbol("05", date(2027, 4, 26)), "DCE.p2805")
         self.assertEqual(resolve_slot_symbol("09", date(2027, 8, 24)), "DCE.p2709")
         self.assertEqual(resolve_slot_symbol("09", date(2027, 8, 25)), "DCE.p2809")
+
+    def test_oi_product_rules(self):
+        self.assertEqual(symbol_product("CZCE.OI705"), "OI")
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 24), product="OI"), "CZCE.OI701")
+        self.assertEqual(resolve_slot_symbol("01", date(2026, 12, 25), product="OI"), "CZCE.OI801")
+        self.assertEqual(gap_range_for("OI")[1], 40.0)
+        self.assertEqual(oi_rule_for("09", 8_000, product="OI")[0], None)
+        self.assertEqual(oi_rule_for("05", 164_000, product="OI")[:2], (10.0, 200))
+        dom_oi = pick_dominant_symbol(
+            {"CZCE.OI701": 160_000, "CZCE.OI705": 110_000, "CZCE.OI709": 2_500},
+            {"CZCE.OI701": 109_000, "CZCE.OI705": 164_000, "CZCE.OI709": 8_100},
+            product="OI",
+        )
+        self.assertEqual(dom_oi, "CZCE.OI705")
+        self.assertEqual(compute_slot_lots(True, 164_000, 200, product="OI"), 2)
+        self.assertEqual(compute_slot_lots(False, 109_000, 200, product="OI"), 1)
 
 
 if __name__ == "__main__":

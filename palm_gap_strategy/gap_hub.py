@@ -24,6 +24,7 @@ from .backtest_engine import (
     load_cached_backtest,
 )
 from .config import LOG_DIR, STATE_DIR
+from .rules_v2 import DEFAULT_SYMBOLS, OI_SYMBOLS, PALM_SYMBOLS
 
 BJ_TZ = timezone(timedelta(hours=8))
 LOG = logging.getLogger("palm_gap.hub")
@@ -90,7 +91,7 @@ def save_desired_lots(lots: int) -> int:
 
 
 def load_slot_lots() -> Dict[str, Optional[int]]:
-    res: Dict[str, Optional[int]] = {"DCE.p2701": None, "DCE.p2705": None, "DCE.p2709": None}
+    res: Dict[str, Optional[int]] = {s: None for s in DEFAULT_SYMBOLS}
     if SLOT_LOTS_FILE.exists():
         try:
             raw = json.loads(SLOT_LOTS_FILE.read_text(encoding="utf-8"))
@@ -257,21 +258,24 @@ class HubRuntime:
         self.backtest_error = None
         try:
             step_cny = float(self.scale_cfg.get("step_profit_cny", 2000.0))
-            if mode == "portfolio":
+            if mode in ("portfolio", "palm_portfolio", "oi_portfolio", "all_portfolio"):
+                syms = OI_SYMBOLS if mode == "oi_portfolio" else (DEFAULT_SYMBOLS if mode == "all_portfolio" else PALM_SYMBOLS)
                 res = fetch_and_run_v2_portfolio_backtest(
                     tq_user=tq_user,
                     tq_password=tq_pwd,
+                    symbols=syms,
                     days=days,
                     step_profit_cny=step_cny,
                     save_cache=True,
                 )
             else:
+                use_oi = (mode == "oi_single")
                 res = fetch_and_run_backtest(
                     tq_user=tq_user,
                     tq_password=tq_pwd,
-                    symbol=self.symbol,
-                    params_name="V2",
-                    lots=4,
+                    symbol=("CZCE.OI705" if use_oi else self.symbol),
+                    params_name=("OI" if use_oi else "V2"),
+                    lots=(2 if use_oi else 4),
                     days=days,
                     trading_days=trading_days,
                     step_profit_cny=step_cny,
@@ -325,11 +329,11 @@ class HubRuntime:
                 "single_account_locked": True,
             },
             "strategy": {
-                "name": "棕榈油 09:00 跳空策略 (v2 三合约)",
-                "symbol": "DCE.p2701 / p2705 / p2709",
-                "params_group": "2026-12-10 版",
-                "gap_range": "5 <= |gap| < 80",
-                "stop_points": "1月10 / 5月8·10·13 / 9月10",
+                "name": "棕榈油 + 菜油 09:00 跳空策略 (六合约)",
+                "symbol": "DCE.p2701/05/09 + CZCE.OI701/05/09",
+                "params_group": "六合约联合版",
+                "gap_range": "棕榈5~80 · 菜油0~40",
+                "stop_points": "棕榈8/10/13 · 菜油10",
                 "lots": self.lots,
                 "kill_active": KILL_FILE.exists(),
                 "service_active": is_live_service_active(),
@@ -433,7 +437,7 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
 
     <div class="card">
-      <div class="title"><span>账户权益与三合约监控</span><span id="eqBadge" class="badge">v2 三合约</span></div>
+      <div class="title"><span>账户权益与六合约手数</span><span id="eqBadge" class="badge">棕榈+菜油</span></div>
       <div class="grid" id="acctEqGrid" style="margin-bottom:10px"></div>
       <div id="multiList"></div>
     </div>
@@ -468,11 +472,13 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="title"><span>自动回测净值曲线</span><span id="btTime" style="font-size:11px;color:var(--sub)"></span></div>
       <div class="row" style="margin-bottom:10px">
         <select id="btDays" style="background:#1a2434;color:#fff;border:1px solid var(--bd);border-radius:10px;padding:9px 12px;font-size:14px">
-          <option value="portfolio">近 30 天 (三合约组合)</option>
-          <option value="30">近 30 天 (p2705单合约)</option>
-          <option value="120">120 交易日 (主连)</option>
-          <option value="250">250 交易日 (主连)</option>
-          <option value="600" selected>600 交易日 (主连)</option>
+          <option value="all_portfolio">近 30 天 (六合约全品种)</option>
+          <option value="palm_portfolio">近 30 天 (棕榈油三合约)</option>
+          <option value="oi_portfolio">近 30 天 (菜油OI三合约)</option>
+          <option value="600" selected>600 交易日 (棕榈油主连)</option>
+          <option value="oi_600">600 交易日 (菜油OI主连)</option>
+          <option value="120">120 交易日 (棕榈油主连)</option>
+          <option value="250">250 交易日 (棕榈油主连)</option>
         </select>
         <button style="flex:1" id="btBtn" onclick="runBt()">立即刷新自动回测</button>
       </div>
@@ -742,8 +748,10 @@ async function runBt(){
   const btn = document.getElementById('btBtn'); btn.textContent = '回测计算中...'; btn.disabled = true;
   const raw = document.getElementById('btDays').value;
   let body = {days: 30, trading_days: 600, mode: 'single'};
-  if(raw === 'portfolio'){
-    body = {days: 30, mode: 'portfolio'};
+  if(raw.endsWith('portfolio')){
+    body = {days: 30, mode: raw};
+  } else if(raw === 'oi_600'){
+    body = {days: 30, trading_days: 600, mode: 'oi_single'};
   } else {
     const val = Number(raw || 600);
     body = val > 30 ? {days: 30, trading_days: val, mode: 'single'} : {days: val, mode: 'single'};

@@ -13,10 +13,24 @@ import pandas as pd
 
 from .config import PARAMS_A, PARAM_SETS, STATE_DIR, StrategyParams
 from .models import Bar
-from .rules_v2 import GAP_MAX, GAP_MIN, contract_month_slot, oi_rule_for
+from .rules_v2 import (
+    DEFAULT_SYMBOLS,
+    GAP_MAX,
+    GAP_MIN,
+    OI_GAP_MAX,
+    OI_GAP_MIN,
+    OI_SYMBOLS,
+    PALM_SYMBOLS,
+    contract_month_slot,
+    gap_range_for,
+    oi_rule_for,
+    pick_dominant_symbol,
+    symbol_product,
+)
 from .strategy import PalmGapStrategy, SkipDay
 
 PARAMS_V2 = StrategyParams(name="V2", gap_min=GAP_MIN, gap_max=GAP_MAX, stop_points=13.0)
+PARAMS_OI = StrategyParams(name="OI", gap_min=OI_GAP_MIN, gap_max=OI_GAP_MAX, stop_points=10.0)
 
 BJ_TZ = timezone(timedelta(hours=8))
 CACHE_PATH = STATE_DIR / "backtest_cache.json"
@@ -255,9 +269,12 @@ def fetch_and_run_backtest(
     """
     from tqsdk import TqApi, TqAuth
 
-    params = PARAMS_V2 if params_name == "V2" else PARAM_SETS.get(params_name, PARAMS_A)
+    params = PARAMS_OI if params_name == "OI" else (PARAMS_V2 if params_name == "V2" else PARAM_SETS.get(params_name, PARAMS_A))
     target_td = trading_days if trading_days and trading_days > 0 else None
-    use_sym = "KQ.m@DCE.p" if (target_td and target_td > 30) else symbol
+    if target_td and target_td > 30:
+        use_sym = "KQ.m@CZCE.OI" if symbol_product(symbol) == "OI" else "KQ.m@DCE.p"
+    else:
+        use_sym = symbol
 
     api = TqApi(auth=TqAuth(tq_user, tq_password), web_gui=False)
     try:
@@ -293,12 +310,12 @@ def fetch_and_run_backtest(
 def fetch_and_run_v2_portfolio_backtest(
     tq_user: str,
     tq_password: str,
-    symbols: tuple = ("DCE.p2701", "DCE.p2705", "DCE.p2709"),
+    symbols: tuple = PALM_SYMBOLS,
     days: int = 30,
     step_profit_cny: float = 2000.0,
     save_cache: bool = True,
 ) -> Dict[str, Any]:
-    """按新规则对 1/5/9 三个合约分别独立回测（各自 OI 止损 + 主力4/非主力1）并汇总。"""
+    """按新规则对多合约分别独立回测（各自 OI 止损、Gap 阀门与主力手数）并汇总。"""
     from tqsdk import TqApi, TqAuth
 
     api = TqApi(auth=TqAuth(tq_user, tq_password), web_gui=False)
@@ -318,19 +335,31 @@ def fetch_and_run_v2_portfolio_backtest(
     finally:
         api.close()
 
-    dom = max(symbols, key=lambda s: (vols.get(s, 0.0), ois.get(s, 0.0)))
+    doms: Dict[str, str] = {}
+    for prod in ("P", "OI"):
+        p_syms = [s for s in symbols if symbol_product(s) == prod]
+        if p_syms:
+            doms[prod] = pick_dominant_symbol(
+                {s: vols.get(s, 0.0) for s in p_syms},
+                {s: ois.get(s, 0.0) for s in p_syms},
+                product=prod,
+            )
+
     all_trades: List[Dict[str, Any]] = []
     by_contract: Dict[str, Any] = {}
     total_days_max = 0
 
     for sym in symbols:
+        prod = symbol_product(sym)
         slot = contract_month_slot(sym)
-        sp, _, tier_lbl = oi_rule_for(slot, ois.get(sym, 0.0))
+        sp, _, tier_lbl = oi_rule_for(slot, ois.get(sym, 0.0), product=prod)
         if sp is None:
             by_contract[sym] = {"traded_days": 0, "total_cny": 0.0, "lots": 0, "stop": None, "tier": tier_lbl}
             continue
-        base_lots = 4 if sym == dom else 1
-        p = StrategyParams(name=f"V2_{slot}", gap_min=GAP_MIN, gap_max=GAP_MAX, stop_points=sp)
+        is_dom = (sym == doms.get(prod, ""))
+        base_lots = (2 if is_dom else 1) if prod == "OI" else (4 if is_dom else 1)
+        gmin, gmax = gap_range_for(prod)
+        p = StrategyParams(name=f"V2_{prod}_{slot}", gap_min=gmin, gap_max=gmax, stop_points=sp)
         res = run_backtest_df(
             df=dfs[sym],
             symbol=sym,
@@ -341,7 +370,7 @@ def fetch_and_run_v2_portfolio_backtest(
         )
         total_days_max = max(total_days_max, res["summary"]["total_days"])
         by_contract[sym] = {
-            "is_dominant": sym == dom,
+            "is_dominant": is_dom,
             "lots": base_lots,
             "stop_points": sp,
             "tier": tier_lbl,

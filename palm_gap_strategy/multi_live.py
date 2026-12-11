@@ -22,16 +22,16 @@ from .config import LOG_DIR, STATE_DIR, StrategyParams
 from .models import Bar, ExitReason, Side
 from .rules_v2 import (
     DEFAULT_SYMBOLS,
-    GAP_MAX,
-    GAP_MIN,
     MIN_RESUME_OI,
     RiskTracker,
     compute_slot_lots,
     contract_month_slot,
+    gap_range_for,
     in_trading_window,
     oi_rule_for,
     pick_dominant_symbol,
     resolve_slot_symbol,
+    symbol_product,
 )
 from .strategy import PalmGapStrategy, SkipDay, is_at_limit_price, round_stop
 
@@ -89,7 +89,9 @@ class SlotRunner:
 
     def __init__(self, symbol: str, logger: logging.Logger) -> None:
         self.symbol = symbol
+        self.product = symbol_product(symbol)
         self.slot = contract_month_slot(symbol)
+        self.risk_key = f"{self.product}_{self.slot}"
         self.log = logger
         self.day: Optional[date] = None
         self.prev_close: Optional[float] = None
@@ -118,15 +120,16 @@ class SlotRunner:
 
         self.oi = float(_finite(getattr(quote, "open_interest", 0.0)) or 0.0)
         self.volume = float(_finite(getattr(quote, "volume", 0.0)) or 0.0)
-        sp, max_l, label = oi_rule_for(self.slot, self.oi)
+        sp, max_l, label = oi_rule_for(self.slot, self.oi, product=self.product)
         self.stop_points = sp
         self.tier_max_lots = max_l
         self.tier_label = label
 
+        gmin, gmax = gap_range_for(self.product)
         params = StrategyParams(
-            name=f"V2_{self.slot}",
-            gap_min=GAP_MIN,
-            gap_max=GAP_MAX,
+            name=f"V2_{self.product}_{self.slot}",
+            gap_min=gmin,
+            gap_max=gmax,
             stop_points=sp if sp is not None else 10.0,
         )
         self.strategy = PalmGapStrategy(params=params, lots=1, multiplier=10, logger=self.log)
@@ -150,12 +153,12 @@ class SlotRunner:
             self.strategy.mark_skipped("outside_trading_window", f"date={d}")
             return
 
-        if self.oi <= MIN_RESUME_OI:
+        if (self.product == "OI" and self.oi < MIN_RESUME_OI) or (self.product == "P" and self.oi <= MIN_RESUME_OI):
             self.entry_done = True
-            self.strategy.mark_skipped("wait_oi_10k", f"{self.symbol} oi={self.oi:.0f} <= 10000")
+            self.strategy.mark_skipped("wait_oi_10k", f"{self.symbol} oi={self.oi:.0f}")
             return
 
-        ok_risk, reason = risk.can_trade(self.slot, d)
+        ok_risk, reason = risk.can_trade(self.risk_key, d)
         if not ok_risk:
             self.entry_done = True
             self.strategy.mark_skipped("risk_halted", reason)
@@ -180,6 +183,7 @@ class SlotRunner:
         tr = self.strategy.trade if self.strategy else None
         return {
             "symbol": self.symbol,
+            "product": self.product,
             "slot": self.slot,
             "day": self.day.isoformat() if self.day else None,
             "state": st,
@@ -280,41 +284,62 @@ class MultiContractLiveRunner:
                      sr.strategy.state.value if sr.strategy else "-")
         self.save_state()
 
-    def _ensure_symbol_subscribed(self, sym: str) -> None:
-        if sym not in self.quotes:
+    def _ensure_symbol_subscribed(self, sym: str) -> bool:
+        if sym in self.quotes:
+            return True
+        try:
             self.quotes[sym] = self.api.get_quote(sym)
             self.klines[sym] = self.api.get_kline_serial(sym, 60, 30)
             self.ticks[sym] = self.api.get_tick_serial(sym, 100)
+            return True
+        except Exception as exc:
+            LOG.warning("订阅合约失败 %s: %s", sym, exc)
+            return False
+
+    def _pick_dominants(self) -> Dict[str, str]:
+        doms: Dict[str, str] = {}
+        for prod in ("P", "OI"):
+            vols = {s: float(_finite(self.quotes[s].volume) or 0.0) for s, sr in self.slots.items() if sr.product == prod}
+            ois = {s: float(_finite(self.quotes[s].open_interest) or sr.oi) for s, sr in self.slots.items() if sr.product == prod}
+            if vols:
+                doms[prod] = pick_dominant_symbol(vols, ois, product=prod)
+        return doms
 
     def _prepare_day(self, d: date) -> None:
         self.day = d
-        # 交割月前 2 个交易日自动切换至下一年度同月合约
+        # 交割月前 5 个交易日自动切换至下一年度同月合约
         resolved = {}
         for old_sym, sr in self.slots.items():
-            new_sym = resolve_slot_symbol(sr.slot, d)
+            new_sym = resolve_slot_symbol(sr.slot, d, product=sr.product)
             if new_sym != old_sym:
-                LOG.info("CONTRACT_ROLL slot=%s old=%s new=%s date=%s", sr.slot, old_sym, new_sym, d)
-                self._ensure_symbol_subscribed(new_sym)
-                sr = SlotRunner(new_sym, LOG)
+                LOG.info("CONTRACT_ROLL prod=%s slot=%s old=%s new=%s date=%s", sr.product, sr.slot, old_sym, new_sym, d)
+                if self._ensure_symbol_subscribed(new_sym):
+                    sr = SlotRunner(new_sym, LOG)
+                else:
+                    sr = SlotRunner(new_sym, LOG)
+                    sr.entry_done = True
+                    sr.strategy = PalmGapStrategy(StrategyParams(name=f"V2_{sr.product}_{sr.slot}", gap_min=1.0, gap_max=40.0, stop_points=10.0), lots=1)
+                    sr.strategy.start_session(d, new_sym)
+                    sr.strategy.mark_skipped("wait_listing", f"{new_sym} 尚未上市")
+                    resolved[new_sym] = sr
+                    continue
             resolved[new_sym] = sr
         self.slots = resolved
-        self.symbols = list(resolved.keys())
+        self.symbols = [s for s in resolved.keys() if s in self.quotes]
 
-        volumes: Dict[str, float] = {}
-        ois: Dict[str, float] = {}
         for s, sr in self.slots.items():
-            sr.reset_day(d, self.klines[s], self.quotes[s], self.risk)
-            volumes[s] = sr.volume
-            ois[s] = sr.oi
+            if s in self.quotes:
+                sr.reset_day(d, self.klines[s], self.quotes[s], self.risk)
 
-        dom = pick_dominant_symbol(volumes, ois)
+        doms = self._pick_dominants()
         acct = self._refresh_account_snapshot()
         avail = acct.get("available", 200000.0)
+        bal = acct.get("balance", avail)
         used_ratio = acct.get("margin_ratio", 0.0)
         overrides = load_slot_lots_override()
 
         for s, sr in self.slots.items():
-            sr.is_dominant = (s == dom)
+            sr.is_dominant = (s == doms.get(sr.product, ""))
             if sr.entry_done or sr.stop_points is None:
                 sr.lots = 0
                 continue
@@ -324,8 +349,8 @@ class MultiContractLiveRunner:
             else:
                 q = self.quotes[s]
                 px = float(_finite(q.last_price) or sr.prev_close or 8500.0)
-                margin_per_lot = px * 10.0 * 0.10  # 保守按 10% 预估
-                slot_risk = self.risk.slots[sr.slot]
+                margin_per_lot = px * 10.0 * 0.10
+                slot_risk = self.risk._ensure_key(sr.risk_key)
                 sr.lots = compute_slot_lots(
                     is_dominant=sr.is_dominant,
                     oi=sr.oi,
@@ -335,12 +360,40 @@ class MultiContractLiveRunner:
                     available_margin=avail,
                     margin_per_lot=margin_per_lot,
                     used_margin_ratio=used_ratio,
+                    product=sr.product,
                 )
             sr.strategy.lots = max(1, sr.lots)
             if sr.lots <= 0:
                 sr.entry_done = True
                 reason = "manual_lots_zero" if ov == 0 else "margin_or_oi_zero"
                 sr.strategy.mark_skipped(reason, f"oi={sr.oi:.0f} used_ratio={used_ratio:.2%}")
+
+        # 菜油 OI 总保证金检查（<= 权益 80%）
+        oi_slots = [sr for sr in self.slots.values() if sr.product == "OI" and sr.lots > 0 and not sr.entry_done]
+        if oi_slots and bal > 0:
+            def _oi_margin():
+                return sum(
+                    sr.lots * float(_finite(self.quotes[sr.symbol].last_price) or sr.prev_close or 9400.0) * 10.0 * 0.08
+                    for sr in oi_slots if sr.lots > 0
+                )
+            if _oi_margin() > bal * 0.80:
+                for sr in oi_slots:
+                    if sr.is_dominant and sr.lots > 1:
+                        sr.lots = 1
+                        sr.strategy.lots = 1
+            if _oi_margin() > bal * 0.80:
+                keep = max(oi_slots, key=lambda x: x.oi)
+                for sr in oi_slots:
+                    if sr is not keep:
+                        sr.lots = 0
+                        sr.entry_done = True
+                        sr.strategy.mark_skipped("oi_margin_80_cap", "超权益80%只留最大非主力")
+            if _oi_margin() > bal * 0.80:
+                for sr in oi_slots:
+                    sr.lots = 0
+                    sr.entry_done = True
+                    sr.strategy.mark_skipped("oi_margin_80_cap", "超权益80%停开")
+
         self.save_state()
 
     def _place_limit_entry(self, sr: SlotRunner, side: Side, open_px: float, tick_size: float) -> Optional[float]:
@@ -413,14 +466,12 @@ class MultiContractLiveRunner:
 
     def _on_0859(self) -> None:
         assert self.day is not None
-        # 08:59 集合竞价撮合出开盘价 O，立即核算 Gap、OI 档位与手数，为 09:00:00 准时发单做好准备
-        vols = {s: float(_finite(self.quotes[s].volume) or 0.0) for s in self.symbols}
-        ois = {s: float(_finite(self.quotes[s].open_interest) or sr.oi) for s, sr in self.slots.items()}
-        dom = pick_dominant_symbol(vols, ois)
+        # 08:59 集合竞价撮合出开盘价 O，立即按品种核算 Gap、OI 档位与手数，为 09:00:00 准时发单做好准备
+        doms = self._pick_dominants()
         overrides = load_slot_lots_override()
 
         for s, sr in self.slots.items():
-            if sr.entry_done or sr.pending_signal is not None or sr.strategy is None:
+            if sr.entry_done or sr.pending_signal is not None or sr.strategy is None or s not in self.quotes:
                 continue
             q = self.quotes[s]
             px = _finite(q.open) or _finite(q.last_price)
@@ -441,7 +492,7 @@ class MultiContractLiveRunner:
                 continue
 
             cur_oi = float(_finite(q.open_interest) or sr.oi)
-            sp_now, max_l_now, lbl_now = oi_rule_for(sr.slot, cur_oi)
+            sp_now, max_l_now, lbl_now = oi_rule_for(sr.slot, cur_oi, product=sr.product)
             if sp_now is None:
                 sr.entry_done = True
                 sr.strategy.mark_skipped("oi_skip_tier_0859", f"slot={sr.slot} oi={cur_oi:.0f} ({lbl_now})")
@@ -452,11 +503,12 @@ class MultiContractLiveRunner:
             sr.stop_points = sp_now
             sr.tier_max_lots = max_l_now
             sr.tier_label = lbl_now
-            sr.is_dominant = (s == dom)
+            sr.is_dominant = (s == doms.get(sr.product, ""))
+            gmin, gmax = gap_range_for(sr.product)
             sr.strategy.params = StrategyParams(
-                name=f"V2_{sr.slot}",
-                gap_min=GAP_MIN,
-                gap_max=GAP_MAX,
+                name=f"V2_{sr.product}_{sr.slot}",
+                gap_min=gmin,
+                gap_max=gmax,
                 stop_points=sp_now,
             )
             ov = overrides.get(s)
@@ -597,7 +649,7 @@ class MultiContractLiveRunner:
                     tr.exit_price = fill
                     tr.pnl_points = round(tr.side.sign * (fill - tr.entry_price), 4)
                     tr.pnl_cny = round(tr.pnl_points * 10.0 * sr.lots, 2)
-                    self.risk.record_trade(sr.slot, self.day, tr.pnl_cny)
+                    self.risk.record_trade(sr.risk_key, self.day, tr.pnl_cny)
                     self.journal.write("exit", symbol=s, reason=tr.exit_reason.value, fill=fill, pnl_cny=tr.pnl_cny, lots=sr.lots)
                     break
                 sr.strategy.preview_next_bar_stop(b)
@@ -614,7 +666,7 @@ class MultiContractLiveRunner:
                     tr.exit_price = fill
                     tr.pnl_points = round(tr.side.sign * (fill - tr.entry_price), 4)
                     tr.pnl_cny = round(tr.pnl_points * 10.0 * sr.lots, 2)
-                    self.risk.record_trade(sr.slot, self.day, tr.pnl_cny)
+                    self.risk.record_trade(sr.risk_key, self.day, tr.pnl_cny)
                     self.journal.write("exit", symbol=s, reason=tr.exit_reason.value, fill=fill, pnl_cny=tr.pnl_cny, lots=sr.lots)
                     continue
 
@@ -625,7 +677,7 @@ class MultiContractLiveRunner:
                 sr.strategy.force_exit(price=fill, ts=now, reason=ExitReason.FORCE_0905, note="09:05 强平")
                 tr.pnl_points = round(tr.side.sign * (fill - tr.entry_price), 4)
                 tr.pnl_cny = round(tr.pnl_points * 10.0 * sr.lots, 2)
-                self.risk.record_trade(sr.slot, self.day, tr.pnl_cny)
+                self.risk.record_trade(sr.risk_key, self.day, tr.pnl_cny)
                 self.journal.write("exit", symbol=s, reason="force_0905", fill=fill, pnl_cny=tr.pnl_cny, lots=sr.lots)
 
     def run_continuous(self) -> None:
