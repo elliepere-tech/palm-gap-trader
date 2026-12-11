@@ -1499,176 +1499,355 @@ class WalletController(object):
 
 
 WALLET_DASH_HTML = u"""<!DOCTYPE html>
-<html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>开盘捡钱包 · 夜盘竞价</title>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#090d14">
+<title>竞价策略 · 早盘/夜盘</title>
 <style>
-body{font-family:-apple-system,'PingFang SC',sans-serif;background:#111;color:#ddd;margin:0;padding:12px}
-h2{margin:6px 0;font-size:18px}
-.card{background:#1c1c1e;border-radius:10px;padding:12px;margin-bottom:12px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:6px 4px;text-align:center;border-bottom:1px solid #333}
-th{color:#888;font-weight:normal}
-input{background:#2c2c2e;color:#eee;border:1px solid #444;border-radius:6px;padding:6px;width:70px;text-align:center}
-input.sym{width:100px}
-button{background:#0a84ff;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:14px;margin:2px;cursor:pointer}
-button.gray{background:#3a3a3c}
-button.red{background:#ff453a}
-.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px}
-.ok{background:#1f4d2b;color:#7ee29a}.warn{background:#5a4a12;color:#ffd66e}.off{background:#3a3a3c;color:#999}
-.big{font-size:22px;font-weight:600}
-.muted{color:#888;font-size:12px}
-.pos{color:#ff6b6b}.neg{color:#5dd27a}
-.swbar{display:flex;gap:8px;margin-bottom:12px;background:#161d29;border:1px solid #223047;border-radius:12px;padding:4px}
-.swbar a{flex:1;text-align:center;text-decoration:none;color:#8b949e;padding:9px 8px;border-radius:9px;font-size:13px;font-weight:600}
-.swbar a.active{background:#3b82f6;color:#fff}
+:root{--bg:#090d14;--card:#111824;--card2:#0e1420;--line:#223047;--txt:#f0f6fc;--mut:#8b949e;--acc:#3b82f6;--warn:#f59e0b;--up:#ef5350;--dn:#26a69a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;background:var(--bg);color:var(--txt);margin:0;padding:calc(12px + env(safe-area-inset-top)) 12px 24px;font-variant-numeric:tabular-nums}
+.swbar{display:flex;gap:8px;margin-bottom:12px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px}
+.swbar a{flex:1;text-align:center;text-decoration:none;color:var(--mut);padding:9px 8px;border-radius:9px;font-size:13px;font-weight:600}
+.swbar a.active{background:var(--acc);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.btn{border:none;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer;color:#fff;background:var(--acc)}
+.btn-warn{background:linear-gradient(180deg,#f59e0b,#d97706);color:#111}
+.btn-sell{background:linear-gradient(180deg,#ef4444,#dc2626)}
+.btn-pri{background:var(--acc)}
+.btn:disabled{opacity:.45}
+.icon-btn{background:#1a2434;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12px;cursor:pointer}
+.tag{display:inline-block;padding:3px 8px;border-radius:8px;font-size:11px;font-weight:600}
+.tag-basic{background:#1f6feb26;color:#60a5fa;border:1px solid #3b82f644}
+.tag-run{background:#10b98126;color:#34d399;border:1px solid #10b98144}
+.tag-stop{background:#1e293b;color:var(--mut)}
+.tag-long{background:#f59e0b26;color:#fbbf24}
+.small{font-size:12px;color:var(--mut)}
+.up{color:var(--up)}.dn{color:var(--dn)}
+input{background:#1a2434;color:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px}
+.na-wheel-box{background:#131b29;border:1px solid #1e2b3e;border-radius:8px}
 </style></head><body>
 <div class="swbar">
   <a href="/">早盘缺口 (09:00)</a>
-  <a href="/wallet" class="active">夜盘竞价 (20:55)</a>
+  <a href="/wallet" class="active">竞价策略 (早/夜)</a>
 </div>
-<h2>💰 夜盘竞价 · 开盘捡钱包 <span id="phase" class="tag off">…</span>
-  <span style="float:right">
-    <button id="btnStart" onclick="doStart()">▶ 启动</button>
-    <button id="btnStop" class="red" onclick="doStop()" style="display:none">■ 停止</button>
-  </span>
-</h2>
-<div class="card">
-  <div id="status" class="big">加载中…</div>
-  <div class="muted" id="acct"></div>
-  <div class="muted" id="timeline"></div>
-  <div class="muted" id="pnl"></div>
-</div>
-<div class="card">
-  <b>设置区</b> <span class="muted">买偏离=比昨收低多少点开始挂；卖偏离=高多少点；每档手数。保存后当晚生效。</span>
-  <table id="cfg"><thead><tr>
-    <th>品种</th><th>买偏离</th><th>卖偏离</th><th>每档手数</th><th>启用</th><th></th>
-  </tr></thead><tbody></tbody></table>
-  <div style="margin-top:8px">
-    <input class="sym" id="nsym" placeholder="如 p2701">
-    <input id="nbuy" value="-40"> <input id="nsell" value="20"> <input id="nlots" value="5">
-    <button class="gray" onclick="addRow()">＋添加品种</button>
-    <button onclick="saveCfg()">💾 保存</button>
-    <span id="savemsg" class="muted"></span>
-  </div>
-  <div class="muted" id="geom"></div>
-</div>
-<div class="card">
-  <b>今晚状态</b> <span class="muted">买起挂=昨收+买偏离；卖起挂=昨收+卖偏离（已挂后锁定铺单时的昨收）</span>
-  <table id="live"><thead><tr>
-    <th>品种</th><th>昨收</th><th>买起挂</th><th>卖起挂</th><th>最新</th><th>挂单</th><th>在场单</th><th>成交汇总</th><th>备注</th>
-  </tr></thead><tbody></tbody></table>
-</div>
+<div id="naRoot">加载中...</div>
 <script>
-const TOKEN=new URLSearchParams(location.search).get('token')||localStorage.getItem('pg_tok')||'';
-if(TOKEN){localStorage.setItem('pg_tok',TOKEN);}
-const BASE_PREFIX=location.pathname.startsWith('/wallet')?'/api/auction':'/api';
-function api(p){return TOKEN?(p+(p.includes('?')?'&':'?')+'token='+encodeURIComponent(TOKEN)):p;}
-let editing=false;
-document.getElementById('cfg').addEventListener('input',()=>editing=true);
+const urlTok = new URLSearchParams(location.search).get('token');
+if(urlTok){ localStorage.setItem('pg_tok', urlTok); try{ history.replaceState({}, '', location.pathname); }catch(e){} }
+const tok = urlTok || localStorage.getItem('pg_tok') || '';
+const hdrs = tok ? {'Authorization': 'Bearer ' + tok} : {};
+
+const st = {
+  naSession: (new Date().getHours() < 9 ? 'morning' : 'night'),
+  naCfgExpanded: false,
+  expandedAuctionSym: null,
+  editing: false,
+  data: null,
+  simOverride: null,
+};
+
+function getModel(sess){
+  if(st.simOverride && sess === st.naSession) return st.simOverride;
+  const d = st.data || {};
+  if(sess === 'morning' && d.morning) return d.morning;
+  if(sess === 'night' && d.night) return d.night;
+  return d;
+}
+
+function selectNaSession(sess){ st.naSession = sess; st.naCfgExpanded = false; st.simOverride = null; render(); }
+function toggleNaCfgExpand(){ st.naCfgExpanded = !st.naCfgExpanded; render(); }
+function toggleNaLadder(sym){ st.expandedAuctionSym = (st.expandedAuctionSym === sym ? null : sym); render(); }
+
+async function postCmd(path, payload){
+  const r = await fetch(path, {method:'POST', credentials:'same-origin', headers:{...hdrs,'Content-Type':'application/json'}, body: JSON.stringify(payload||{})});
+  const j = await r.json();
+  if(!j.ok && j.error) alert(j.error);
+  st.simOverride = null;
+  await refresh();
+}
+
+function startNightAuction(){
+  const sess = st.naSession || 'night';
+  const na = getModel(sess);
+  const label = sess === 'morning' ? '早盘竞价 (08:55)' : '夜盘竞价 (20:55)';
+  const syms = (na.items||[]).filter(x=>x.enabled).map(x=>`${x.symbol}(${x.lots}手)`).join('、');
+  if(!confirm(`确认在首创账户启动「${label}·开盘捡钱包」？\n挂单: ${na.place_time} / 清仓: ${na.open_time}+${na.deadline_sec}s\n品种: ${syms}`)) return;
+  postCmd('/api/auction/start', {session: sess});
+}
+function stopNightAuction(){
+  const sess = st.naSession || 'night';
+  if(!confirm('停止：撤掉本策略挂单；若正在处理会先平干净再停。确认？')) return;
+  postCmd('/api/auction/stop', {session: sess});
+}
+
+function simNightAuction(){
+  const sess = st.naSession || 'night';
+  const na = JSON.parse(JSON.stringify(getModel(sess)));
+  if(na.running) return;
+  let total = 0;
+  (na.items||[]).forEach((it, idx)=>{
+    if(!it.enabled) return;
+    const pc = it.pre_close || (it.symbol.startsWith('y') ? 8350 : 8950);
+    it.pre_close = pc; it.placed_pc = pc;
+    it.buy_start = pc + it.buy_off; it.sell_start = pc + it.sell_off;
+    it.placed = true; it.opened = true; it.finished = true; it.alive_orders = 0;
+    if(idx % 2 === 0){
+      const tpVol = Math.min(it.lots, (na.split||[2])[0] || 2);
+      const stopVol = it.lots - tpVol;
+      const p1 = it.buy_start + ((na.exits||[7])[0] || 7);
+      const stopPx = it.buy_start - 4;
+      const avgC = (p1*tpVol + stopPx*stopVol) / Math.max(1, it.lots);
+      total += (avgC - it.buy_start) * it.lots;
+      it.last = stopPx;
+      it.summary = {BUY:{n:1,filled:it.lots,closed:it.lots},SELL:{n:0,filled:0,closed:0}};
+      it.msg = `模拟演练：开盘买成${it.lots}手，+7平${tpVol}手+60s清${stopVol}手`;
+    } else {
+      const p1 = it.sell_start - ((na.exits||[7])[0] || 7);
+      total += (it.sell_start - p1) * it.lots;
+      it.last = p1;
+      it.summary = {BUY:{n:0,filled:0,closed:0},SELL:{n:1,filled:it.lots,closed:it.lots}};
+      it.msg = '模拟演练：卖梯首档成交并全部止盈';
+    }
+  });
+  na.phase = 'done'; na.ctrl_state = 'done'; na.pnl_points = +total.toFixed(1);
+  na.msg = `模拟演练结束：净盈亏 ${total>=0?'+':''}${total.toFixed(1)} 点×手`;
+  st.simOverride = na;
+  render();
+}
+
+function stepNaOffset(idx, side, delta){
+  st.editing = true;
+  const na = getModel(st.naSession);
+  const it = (na.items||[])[idx];
+  if(!it) return;
+  const cur = side === 'buy' ? Number(it.buy_off||0) : Number(it.sell_off||0);
+  const val = Math.max(-100, Math.min(100, cur + delta));
+  if(side === 'buy') it.buy_off = val; else it.sell_off = val;
+  const hidden = document.getElementById(side==='buy' ? `naB_${idx}` : `naS_${idx}`);
+  if(hidden) hidden.value = String(val);
+  const pc = it.placed_pc ?? it.pre_close;
+  const lbl = document.getElementById(`na_${side}_lbl_${idx}`);
+  if(lbl){
+    const sign = val >= 0 ? '+' : '';
+    const px = pc != null ? ` @ ${Math.round(pc + val)}` : '';
+    lbl.textContent = `${sign}${val}${px}`;
+  }
+}
+
+function addNightAuctionSym(){
+  const v = (document.getElementById('naNewSym')?.value || '').trim();
+  if(!v) return;
+  const sym = v.includes('.') ? v.split('.').pop() : v;
+  const na = getModel(st.naSession);
+  (na.items = na.items || []).push({symbol:sym,enabled:true,buy_off:-40,sell_off:20,lots:5,step:1,levels:5,pre_close:null,alive_orders:0,summary:{BUY:{filled:0,closed:0},SELL:{filled:0,closed:0}},msg:'新增待命'});
+  st.editing = true;
+  render();
+}
+
+function saveNightAuctionCfg(){
+  const sess = st.naSession || 'night';
+  const na = getModel(sess);
+  const pt = document.getElementById('naPlace')?.value.trim();
+  const ot = document.getElementById('naOpen')?.value.trim();
+  const dl = parseInt(document.getElementById('naDead')?.value || na.deadline_sec, 10);
+  const ex = (document.getElementById('naExits')?.value || '').split(',').map(x=>parseFloat(x.trim())).filter(v=>Number.isFinite(v)&&v>0);
+  const sp = (document.getElementById('naSplit')?.value || '').split(',').map(x=>parseInt(x.trim(),10)).filter(v=>Number.isFinite(v)&&v>0);
+  if(ex.length && ex.length === sp.length){ na.exits = ex; na.split = sp; }
+  if(pt) na.place_time = pt;
+  if(ot) na.open_time = ot;
+  if(Number.isFinite(dl) && dl >= 5) na.deadline_sec = dl;
+  (na.items||[]).forEach((it, idx)=>{
+    const bo = parseFloat(document.getElementById(`naB_${idx}`)?.value);
+    const so = parseFloat(document.getElementById(`naS_${idx}`)?.value);
+    const stepv = parseInt(document.getElementById(`naStep_${idx}`)?.value, 10);
+    const lv = parseInt(document.getElementById(`naLv_${idx}`)?.value, 10);
+    const lo = parseInt(document.getElementById(`naL_${idx}`)?.value, 10);
+    const en = document.getElementById(`naE_${idx}`)?.checked;
+    if(Number.isFinite(bo)) it.buy_off = bo;
+    if(Number.isFinite(so)) it.sell_off = so;
+    if(Number.isFinite(stepv) && stepv >= 1) it.step = stepv;
+    if(Number.isFinite(lv) && lv >= 1) it.levels = lv;
+    if(Number.isFinite(lo) && lo >= 1) it.lots = lo;
+    if(en !== undefined) it.enabled = en;
+  });
+  st.naCfgExpanded = false;
+  st.editing = false;
+  postCmd('/api/auction/config', {
+    session: sess,
+    place_time: na.place_time, open_time: na.open_time, deadline_sec: na.deadline_sec,
+    step_points: na.items[0]?.step || na.step || 1, levels: na.items[0]?.levels || na.levels || 5, lots_per_level: na.items[0]?.lots || 5,
+    exit_offsets: na.exits, exit_split: na.split,
+    symbols: (na.items||[]).map(it=>({symbol:it.symbol,buy_offset:it.buy_off,sell_offset:it.sell_off,step:it.step??na.step??1,levels:it.levels??na.levels??5,lots:it.lots,enabled:it.enabled})),
+  });
+}
+
+function buildEffectiveLadders(it, na){
+  if(Array.isArray(it.ladders) && it.ladders.length) return it.ladders;
+  const pc = it.placed_pc ?? it.pre_close;
+  const lv = it.levels || na.levels || 5, step = it.step || na.step || 1;
+  const out = [];
+  for(let i = lv - 1; i >= 0; i--) out.push({side:'SELL',label:`卖${i+1}`,price:pc!=null?pc+it.sell_off+i*step:null,lots:it.lots,status:it.enabled?(it.placed?'已挂':'待挂'):'停用'});
+  for(let i = 0; i < lv; i++) out.push({side:'BUY',label:`买${i+1}`,price:pc!=null?pc+it.buy_off-i*step:null,lots:it.lots,status:it.enabled?(it.placed?'已挂':'待挂'):'停用'});
+  return out;
+}
+
+function render(){
+  const box = document.getElementById('naRoot');
+  if(!st.data && !st.simOverride){ return; }
+  const sess = st.naSession || 'night';
+  const mNa = getModel('morning');
+  const nNa = getModel('night');
+  const na = sess === 'morning' ? mNa : nNa;
+  const phases = [['idle','待命'],['placed','已挂单'],['opened','开盘'],['done','60s已结']];
+  const activeTag = sess === 'morning' ? '早盘 08:55 · 基准昨晚夜盘收盘价' : '夜盘 20:55 · 基准15:00日盘收盘价';
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <b style="font-size:14px">💰 竞价策略 · ${activeTag}</b>
+      <span class="tag tag-basic">${(na.mode||'live').toUpperCase()} · ${na.account||'B北京首创'}</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+      <button class="btn" style="text-align:left;padding:9px 10px;border:1px solid ${sess==='morning'?'#38bdf8':'var(--line)'};background:${sess==='morning'?'#1e3a5f':'var(--card)'};color:${sess==='morning'?'#7dd3fc':'var(--mut)'}" onclick="selectNaSession('morning')">
+        🌅 早盘 08:55 (${mNa.running?'运行中':'待命'}) ${sess==='morning'?'▲':'▼'}
+      </button>
+      <button class="btn" style="text-align:left;padding:9px 10px;border:1px solid ${sess==='night'?'#f59e0b':'var(--line)'};background:${sess==='night'?'#3b2a14':'var(--card)'};color:${sess==='night'?'#fcd34d':'var(--mut)'}" onclick="selectNaSession('night')">
+        🌙 夜盘 20:55 (${nNa.running?'运行中':'待命'}) ${sess==='night'?'▲':'▼'}
+      </button>
+    </div>
+    <div class="row">
+      <button class="btn ${na.running?'btn-sell':'btn-warn'}" onclick="${na.running?'stopNightAuction()':'startNightAuction()'}">${na.running?'■ 停止竞价':'▶ 启动竞价'}</button>
+      <button class="btn btn-pri" ${na.running?'disabled':''} onclick="simNightAuction()">⚡ 模拟演练</button>
+    </div>
+    <div class="card">
+      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px">
+        ${phases.map(([k,lbl])=>`<span class="tag ${na.phase===k?'tag-run':'tag-stop'}">${lbl}</span>`).join('')}
+        ${na.countdown!=null?`<span class="tag tag-long">清仓倒计时 ${Number(na.countdown).toFixed(1)}s</span>`:''}
+      </div>
+      <div class="small" style="color:var(--txt)">${na.msg||'待命'} ｜ 净盈亏 <b class="${na.pnl_points>=0?'up':'dn'}">${na.pnl_points>=0?'+':''}${Number(na.pnl_points||0).toFixed(1)}</b> 点×手</div>
+      ${na.err?`<div class="small" style="color:#f87171;margin-top:4px">⚠ ${na.err}</div>`:''}
+    </div>
+    <div class="card" style="overflow-x:auto">
+      <b style="font-size:12px">实盘验单表（单击合约展开上下挂单）</b>
+      <table style="width:100%;border-collapse:collapse;font-size:11px;margin-top:6px;white-space:nowrap">
+        <tr style="color:var(--mut);border-bottom:1px solid var(--line)">
+          <th align="left">合约</th><th align="right">${sess==='morning'?'昨夜收🔒':'昨收🔒'}</th><th align="right">买起挂</th><th align="right">卖起挂</th><th align="right">最新</th><th align="right">在场</th><th align="right">成交/平</th>
+        </tr>
+        ${(na.items||[]).map(it=>{
+          const b=(it.summary&&it.summary.BUY)||{filled:0,closed:0};
+          const se=(it.summary&&it.summary.SELL)||{filled:0,closed:0};
+          const isExp=st.expandedAuctionSym===it.symbol;
+          return `<tr style="border-bottom:1px solid #1c2230;cursor:pointer;${isExp?'background:#162033;':''}" onclick="toggleNaLadder('${it.symbol}')">
+            <td><b style="color:${isExp?'var(--acc)':'inherit'}">${isExp?'▾ ':'▸ '}${it.symbol}</b></td>
+            <td align="right">${it.placed_pc??it.pre_close??'-'}</td>
+            <td align="right" class="up">${it.buy_start??'-'}</td>
+            <td align="right" class="dn">${it.sell_start??'-'}</td>
+            <td align="right">${it.last??'-'}</td>
+            <td align="right">${it.alive_orders||0}</td>
+            <td align="right">多${b.filled||0}/${b.closed||0} 空${se.filled||0}/${se.closed||0}</td>
+          </tr>`;
+        }).join('')}
+      </table>
+      ${(()=>{
+        const exp=(na.items||[]).find(x=>x.symbol===st.expandedAuctionSym);
+        if(!exp)return '';
+        const ladders=buildEffectiveLadders(exp, na);
+        return `<div style="margin-top:8px;padding:8px;background:#0e1420;border:1px solid #264170;border-radius:8px;font-size:11px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+            <b style="color:var(--acc)">${exp.symbol} 上下挂单梯子（${exp.placed_pc??exp.pre_close??'-'} · ${exp.levels||na.levels||5}档×${exp.lots}手）</b>
+            <button class="icon-btn" onclick="toggleNaLadder('${exp.symbol}')">✕</button>
+          </div>
+          ${ladders.map(l=>`<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px dashed #1c2436">
+            <b style="width:48px" class="${l.side==='SELL'?'dn':'up'}">${l.label}</b>
+            <span style="width:68px"><b>${l.price??'-'}</b></span>
+            <span style="width:42px;color:var(--mut)">${l.lots}手</span>
+            <span style="flex:1;text-align:right;color:var(--mut)">${l.status}</span>
+          </div>`).join('')}
+        </div>`;
+      })()}
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;margin-bottom:${st.naCfgExpanded?'8px':'6px'}" onclick="toggleNaCfgExpand()">
+        <div>
+          <b style="font-size:12px">时间与止盈配置（点击${st.naCfgExpanded?'收起':'展开修改'}）</b>
+          <div class="small">挂单 ${na.place_time} · 开盘 ${na.open_time} · ${na.deadline_sec}s清仓 · 止盈+${(na.exits||[]).join(',')} (拆${(na.split||[]).join(',')})</div>
+        </div>
+        <span class="small" style="color:var(--acc)">${st.naCfgExpanded?'▲ 收起':'▼ 展开'}</span>
+      </div>
+      ${st.naCfgExpanded?`
+      <div class="row">
+        <input type="text" id="naPlace" value="${na.place_time}" style="flex:1" placeholder="挂单">
+        <input type="text" id="naOpen" value="${na.open_time}" style="flex:1" placeholder="开盘">
+        <input type="number" id="naDead" value="${na.deadline_sec}" style="width:70px" placeholder="清仓秒">
+      </div>
+      <div class="row">
+        <input type="text" id="naExits" value="${(na.exits||[]).join(',')}" style="flex:1" placeholder="止盈点差 7,10,13">
+        <input type="text" id="naSplit" value="${(na.split||[]).join(',')}" style="flex:1" placeholder="三批拆分 2,2,1">
+      </div>`:''}
+      <div class="small" style="font-weight:bold;color:var(--txt);margin:6px 0">品种清单（红=买起挂 / 绿=卖起挂，正负可调）</div>
+      ${(na.items||[]).map((it, idx)=>{
+        const pc=it.placed_pc??it.pre_close;
+        const itStep=it.step??na.step??1, itLevels=it.levels??na.levels??5;
+        const bOff=Number(it.buy_off||0), sOff=Number(it.sell_off||0);
+        const bPx=pc!=null?` @ ${Math.round(pc+bOff)}`:'';
+        const sPx=pc!=null?` @ ${Math.round(pc+sOff)}`:'';
+        return `<div style="background:#0e1420;border:1px solid #243047;border-radius:10px;padding:8px;margin-bottom:8px;font-size:11px">
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
+            <input type="checkbox" id="naE_${idx}" ${it.enabled?'checked':''} style="width:15px">
+            <b style="font-size:12px">${it.symbol}</b>
+            <span style="background:#1e293b;color:#fbbf24;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600">${sess==='morning'?'昨夜收':'昨收'} ${pc??'-'}</span>
+            <span style="margin-left:auto;display:flex;align-items:center;gap:4px;color:var(--mut)">
+              步<input type="number" id="naStep_${idx}" value="${itStep}" min="1" max="50" style="width:38px;padding:2px 4px;font-size:11px">
+              档<input type="number" id="naLv_${idx}" value="${itLevels}" min="1" max="20" style="width:36px;padding:2px 4px;font-size:11px">
+              手<input type="number" id="naL_${idx}" value="${it.lots}" min="1" max="500" style="width:42px;padding:2px 4px;font-size:11px">
+            </span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div class="na-wheel-box" style="padding:6px">
+              <div style="display:flex;justify-content:space-between;margin-bottom:5px"><span style="color:#ef5350;font-weight:bold">买起挂</span><span id="na_buy_lbl_${idx}" style="color:#ef5350;font-weight:bold">${bOff>=0?'+':''}${bOff}${bPx}</span></div>
+              <input type="hidden" id="naB_${idx}" value="${bOff}">
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">
+                <button class="icon-btn" style="padding:5px 0;color:#ef5350" onclick="stepNaOffset(${idx},'buy',-5)">-5</button>
+                <button class="icon-btn" style="padding:5px 0;color:#ef5350" onclick="stepNaOffset(${idx},'buy',-1)">-1</button>
+                <button class="icon-btn" style="padding:5px 0;color:#ef5350" onclick="stepNaOffset(${idx},'buy',1)">+1</button>
+                <button class="icon-btn" style="padding:5px 0;color:#ef5350" onclick="stepNaOffset(${idx},'buy',5)">+5</button>
+              </div>
+            </div>
+            <div class="na-wheel-box" style="padding:6px">
+              <div style="display:flex;justify-content:space-between;margin-bottom:5px"><span style="color:#26a69a;font-weight:bold">卖起挂</span><span id="na_sell_lbl_${idx}" style="color:#26a69a;font-weight:bold">${sOff>=0?'+':''}${sOff}${sPx}</span></div>
+              <input type="hidden" id="naS_${idx}" value="${sOff}">
+              <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">
+                <button class="icon-btn" style="padding:5px 0;color:#26a69a" onclick="stepNaOffset(${idx},'sell',-5)">-5</button>
+                <button class="icon-btn" style="padding:5px 0;color:#26a69a" onclick="stepNaOffset(${idx},'sell',-1)">-1</button>
+                <button class="icon-btn" style="padding:5px 0;color:#26a69a" onclick="stepNaOffset(${idx},'sell',1)">+1</button>
+                <button class="icon-btn" style="padding:5px 0;color:#26a69a" onclick="stepNaOffset(${idx},'sell',5)">+5</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+      }).join('')}
+      <div class="row" style="margin-top:6px">
+        <input type="text" id="naNewSym" style="flex:1" placeholder="新增品种 如 m2705">
+        <button class="icon-btn" onclick="addNightAuctionSym()">+ 添加</button>
+      </div>
+      <button class="btn btn-pri" style="width:100%" onclick="saveNightAuctionCfg()">💾 保存竞价策略配置</button>
+    </div>`;
+}
+
 async function refresh(){
+  if(st.editing) return;
   try{
-    const r=await fetch(api(BASE_PREFIX+'/status'));const s=await r.json();
-    const run=s.running, cs=s.ctrl_state;
-    document.getElementById('btnStart').style.display=(run||cs==='starting'||cs==='stopping')?'none':'';
-    document.getElementById('btnStop').style.display=(run&&cs!=='stopping')?'':'none';
-    document.getElementById('acct').textContent='账户：'+(s.account||'B北京首创')+(s.mode==='live'?'（实盘）':s.mode?('（'+s.mode+'）'):'');
-    const ph=!run?{stopped:['未启动','off'],starting:['连接中…','warn'],stopping:['收尾中…','warn'],done:['本轮结束','off'],error:['出错','off']}[cs]||[cs,'off']
-      :{idle:['等待挂单','off'],placed:['已挂单·等开盘','warn'],opened:['开盘处理中','ok'],done:['本轮结束','off']}[s.phase]||[s.phase,'off'];
-    const pe=document.getElementById('phase');pe.textContent=ph[0];pe.className='tag '+ph[1];
-    let st=s.msg;
-    if(s.countdown!==null&&s.countdown!==undefined)st='⏱ 止损倒计时 '+Math.ceil(s.countdown)+' 秒';
-    document.getElementById('status').textContent=st;
-    document.getElementById('timeline').textContent='挂单 '+s.place_time+' → 开盘撤单 '+s.open_time+' → '+s.deadline_sec+'秒内三档平仓，超时全部止损 · 现在 '+s.now;
-    const pnl=s.pnl_points;
-    document.getElementById('pnl').innerHTML='本轮盈亏：<span class="'+(pnl>=0?'pos':'neg')+'">'+pnl+' 点×手</span>';
-    document.getElementById('geom').textContent='梯子：步长'+s.step+'点 × '+s.levels+'档；平仓三档 +'+s.exits.join('/+')+' 点，手数拆 '+s.split.join('/');
-    if(!editing)renderCfg(s.items);
-    renderLive(s.items);
-  }catch(e){document.getElementById('status').textContent='连接失败：'+e;}
+    const r = await fetch('/api/auction/status', {credentials:'same-origin', headers: hdrs});
+    if(!r.ok) return;
+    st.data = await r.json();
+    render();
+  }catch(e){}
 }
-async function doStart(){
-  if(!confirm('启动后将在挂单时刻自动向当前账户下单，确认？'))return;
-  const r=await fetch(api(BASE_PREFIX+'/start'),{method:'POST'});const j=await r.json();
-  if(!j.ok)alert(j.error);refresh();
-}
-async function doStop(){
-  if(!confirm('停止：撤掉本策略挂单；若正在处理今晚会先平干净再停。确认？'))return;
-  const r=await fetch(api(BASE_PREFIX+'/stop'),{method:'POST'});const j=await r.json();
-  if(!j.ok)alert(j.error);refresh();
-}
-function renderCfg(items){
-  const tb=document.querySelector('#cfg tbody');tb.innerHTML='';
-  items.forEach((it,i)=>{
-    const tr=document.createElement('tr');
-    tr.innerHTML='<td><input class="sym" value="'+it.symbol.split('.').pop()+'" data-k="symbol"></td>'
-      +'<td><input value="'+it.buy_off+'" data-k="buy_offset"></td>'
-      +'<td><input value="'+it.sell_off+'" data-k="sell_offset"></td>'
-      +'<td><input value="'+it.lots+'" data-k="lots"></td>'
-      +'<td><input type="checkbox" '+(it.enabled?'checked':'')+' data-k="enabled" style="width:auto"></td>'
-      +'<td><button class="red" onclick="delRow(this)">删</button></td>';
-    tb.appendChild(tr);
-  });
-}
-function renderLive(items){
-  const tb=document.querySelector('#live tbody');tb.innerHTML='';
-  items.forEach(it=>{
-    const sm=it.summary||{};
-    const line=(d,label,cls)=>{
-      const s=sm[d];if(!s||!s.filled)return '';
-      let t='<span class="'+cls+'">'+label+'</span> '+s.n+'笔/'+s.filled+'手 均'+(s.open_avg??'—');
-      if(s.closed)t+=' → 平'+s.closed+'手 均'+(s.close_avg??'—');
-      const left=s.filled-s.closed;
-      if(left>0)t+=' <span class="muted">余'+left+'</span>';
-      return t;
-    };
-    const ent=[line('BUY','买','neg'),line('SELL','卖','pos')].filter(Boolean).join('<br>')||'—';
-    const st=it.finished?'<span class="tag off">结束</span>':it.opened?'<span class="tag ok">处理中</span>':it.placed?'<span class="tag warn">已挂</span>':'<span class="tag off">未挂</span>';
-    const pc=it.placed_pc??it.pre_close;
-    const bs=it.buy_start??(pc!=null?pc+it.buy_off:null);
-    const ss=it.sell_start??(pc!=null?pc+it.sell_off:null);
-    const tr=document.createElement('tr');
-    tr.innerHTML='<td>'+it.symbol+'</td>'
-      +'<td>'+(pc!=null?pc+(it.placed_pc!=null?' 🔒':''):'—')+'</td>'
-      +'<td class="neg">'+(bs??'—')+'</td>'
-      +'<td class="pos">'+(ss??'—')+'</td>'
-      +'<td>'+(it.last??'—')+'</td><td>'+st+'</td><td>'+it.alive_orders+'</td><td style="text-align:left">'+ent+'</td><td class="muted">'+it.msg+'</td>';
-    tb.appendChild(tr);
-  });
-}
-function addRow(){
-  const sym=document.getElementById('nsym').value.trim();
-  if(!sym){alert('填品种，如 p2701');return;}
-  editing=true;
-  const tb=document.querySelector('#cfg tbody');
-  const tr=document.createElement('tr');
-  tr.innerHTML='<td><input class="sym" value="'+sym+'" data-k="symbol"></td>'
-    +'<td><input value="'+document.getElementById('nbuy').value+'" data-k="buy_offset"></td>'
-    +'<td><input value="'+document.getElementById('nsell').value+'" data-k="sell_offset"></td>'
-    +'<td><input value="'+document.getElementById('nlots').value+'" data-k="lots"></td>'
-    +'<td><input type="checkbox" checked data-k="enabled" style="width:auto"></td>'
-    +'<td><button class="red" onclick="delRow(this)">删</button></td>';
-  tb.appendChild(tr);
-  document.getElementById('nsym').value='';
-}
-function delRow(btn){editing=true;btn.closest('tr').remove();}
-async function saveCfg(){
-  const rows=[...document.querySelectorAll('#cfg tbody tr')].map(tr=>{
-    const o={};
-    tr.querySelectorAll('[data-k]').forEach(inp=>{
-      const k=inp.dataset.k;
-      o[k]=inp.type==='checkbox'?inp.checked:(k==='symbol'?inp.value.trim():parseFloat(inp.value));
-    });
-    return o;
-  }).filter(r=>r.symbol);
-  const r=await fetch(api(BASE_PREFIX+'/config'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbols:rows})});
-  const j=await r.json();
-  document.getElementById('savemsg').textContent=j.ok?'✅ 已保存，当晚生效':'❌ '+j.error;
-  editing=false;refresh();
-}
-refresh();setInterval(refresh,1500);
-</script></body></html>
-"""
+refresh();
+setInterval(refresh, 2000);
+</script></body></html>"""
 _DASH_HTML = WALLET_DASH_HTML
 
 

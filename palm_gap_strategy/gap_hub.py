@@ -424,7 +424,7 @@ DASHBOARD_HTML = """<!doctype html>
 <body>
   <div class="swbar">
     <a href="/" class="active">早盘缺口 (09:00)</a>
-    <a href="/wallet">夜盘竞价 (20:55)</a>
+    <a href="/wallet">竞价策略 (早/夜)</a>
   </div>
   <div class="hdr">
     <div>
