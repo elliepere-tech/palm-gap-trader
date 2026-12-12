@@ -1529,12 +1529,38 @@ body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;backg
 .up{color:var(--up)}.dn{color:var(--dn)}
 input{background:#1a2434;color:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:12px}
 .na-wheel-box{background:#131b29;border:1px solid #1e2b3e;border-radius:8px}
+.na-wheel-wrap{position:relative;height:110px;overflow:hidden}
+.na-wheel-band{position:absolute;left:0;right:0;top:44px;height:22px;border-radius:4px;pointer-events:none;background:rgba(59,130,246,0.2);border:1px solid rgba(59,130,246,0.5)}
+.na-wheel{height:110px;padding:44px 0;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none;-ms-overflow-style:none}
+.na-wheel::-webkit-scrollbar{display:none}
+.na-wheel-item{height:22px;line-height:22px;text-align:center;font-size:12px;color:var(--mut);scroll-snap-align:center;cursor:pointer;user-select:none}
+.na-wheel-item.active{font-size:14px;font-weight:800;color:#93c5fd}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:16px;z-index:99}
+.modal-bg.open{display:flex}
+.modal{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;width:100%;max-width:340px}
 </style></head><body>
 <div class="swbar">
   <a href="/">早盘缺口 (09:00)</a>
   <a href="/wallet" class="active">竞价策略 (早/夜)</a>
 </div>
 <div id="naRoot">加载中...</div>
+<div class="modal-bg" id="naWheelModal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <b id="naWheelTitle" style="font-size:14px">设置竞价参数</b>
+      <button class="icon-btn" onclick="closeNaWheelModal()">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
+      <div><div class="small" style="text-align:center;margin-bottom:4px;font-weight:700">步长(点)</div><div class="na-wheel-box"><div class="na-wheel-wrap"><div class="na-wheel-band"></div><div class="na-wheel" id="naM_step" onscroll="onNaModalWheel('step',this)"></div></div></div></div>
+      <div><div class="small" style="text-align:center;margin-bottom:4px;font-weight:700">档数</div><div class="na-wheel-box"><div class="na-wheel-wrap"><div class="na-wheel-band"></div><div class="na-wheel" id="naM_lv" onscroll="onNaModalWheel('lv',this)"></div></div></div></div>
+      <div><div class="small" style="text-align:center;margin-bottom:4px;font-weight:700">每档手数</div><div class="na-wheel-box"><div class="na-wheel-wrap"><div class="na-wheel-band"></div><div class="na-wheel" id="naM_lots" onscroll="onNaModalWheel('lots',this)"></div></div></div></div>
+    </div>
+    <div class="row" style="margin-bottom:0">
+      <button class="btn" style="flex:1;background:#37474f" onclick="closeNaWheelModal()">取消</button>
+      <button class="btn btn-pri" style="flex:1" onclick="confirmNaWheelModal()">确定</button>
+    </div>
+  </div>
+</div>
 <script>
 const urlTok = new URLSearchParams(location.search).get('token');
 if(urlTok){ localStorage.setItem('pg_tok', urlTok); try{ history.replaceState({}, '', location.pathname); }catch(e){} }
@@ -1636,6 +1662,51 @@ function stepNaOffset(idx, side, delta){
     const px = pc != null ? ` @ ${Math.round(pc + val)}` : '';
     lbl.textContent = `${sign}${val}${px}`;
   }
+}
+
+let _naModalState = { idx: -1, step: 1, lv: 5, lots: 5 };
+function _fillModalWheel(id, maxVal, curVal){
+  const el = document.getElementById(id);
+  if(!el) return;
+  let html = '';
+  for(let v=1; v<=maxVal; v++){
+    html += `<div class="na-wheel-item ${v===curVal?'active':''}" onclick="this.parentElement.scrollTop=${(v-1)*22}">${v}</div>`;
+  }
+  el.innerHTML = html;
+  el.scrollTop = (Math.max(1, curVal) - 1) * 22;
+}
+function openNaWheelModal(idx){
+  const na = getModel(st.naSession);
+  const it = (na.items||[])[idx];
+  if(!it) return;
+  const s = Math.max(1, Math.min(50, Number(it.step ?? na.step ?? 1)));
+  const l = Math.max(1, Math.min(20, Number(it.levels ?? na.levels ?? 5)));
+  const lo = Math.max(1, Math.min(100, Number(it.lots ?? 5)));
+  _naModalState = { idx, step: s, lv: l, lots: lo };
+  const shortSym = String(it.symbol||'').includes('.') ? String(it.symbol).split('.').pop() : it.symbol;
+  document.getElementById('naWheelTitle').textContent = `设置 ${shortSym} 竞价参数`;
+  _fillModalWheel('naM_step', 50, s);
+  _fillModalWheel('naM_lv', 20, l);
+  _fillModalWheel('naM_lots', 100, lo);
+  document.getElementById('naWheelModal').classList.add('open');
+}
+function onNaModalWheel(kind, el){
+  const v = Math.max(1, Math.round(el.scrollTop / 22) + 1);
+  _naModalState[kind] = v;
+  el.querySelectorAll('.na-wheel-item').forEach((n, i) => n.classList.toggle('active', (i+1) === v));
+}
+function closeNaWheelModal(){ document.getElementById('naWheelModal').classList.remove('open'); }
+function confirmNaWheelModal(){
+  const na = getModel(st.naSession);
+  const it = (na.items||[])[_naModalState.idx];
+  if(it){
+    it.step = _naModalState.step;
+    it.levels = _naModalState.lv;
+    it.lots = _naModalState.lots;
+    st.editing = true;
+  }
+  closeNaWheelModal();
+  render();
 }
 
 function addNightAuctionSym(){
@@ -1795,14 +1866,16 @@ function render(){
         const sPx=pc!=null?` @ ${Math.round(pc+sOff)}`:'';
         return `<div style="background:#0e1420;border:1px solid #243047;border-radius:10px;padding:8px;margin-bottom:8px;font-size:11px">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
-            <input type="checkbox" id="naE_${idx}" ${it.enabled?'checked':''} style="width:15px">
-            <b style="font-size:12px">${it.symbol}</b>
-            <span style="background:#1e293b;color:#fbbf24;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600">${sess==='morning'?'昨夜收':'昨收'} ${pc??'-'}</span>
-            <span style="margin-left:auto;display:flex;align-items:center;gap:4px;color:var(--mut)">
-              步<input type="number" id="naStep_${idx}" value="${itStep}" min="1" max="50" style="width:38px;padding:2px 4px;font-size:11px">
-              档<input type="number" id="naLv_${idx}" value="${itLevels}" min="1" max="20" style="width:36px;padding:2px 4px;font-size:11px">
-              手<input type="number" id="naL_${idx}" value="${it.lots}" min="1" max="500" style="width:42px;padding:2px 4px;font-size:11px">
-            </span>
+            <input type="checkbox" id="naE_${idx}" ${it.enabled?'checked':''} style="width:15px;flex-shrink:0">
+            <b style="font-size:12.5px;white-space:nowrap">${String(it.symbol||'').includes('.')?String(it.symbol).split('.').pop():it.symbol}</b>
+            <div style="display:flex;flex-direction:column;align-items:center;background:#1e293b;border-radius:5px;padding:2px 6px;line-height:1.1">
+              <span style="font-size:9.5px;color:#fbbf24;font-weight:600">${sess==='morning'?'昨夜收':'昨收'}</span>
+              <b style="font-size:13.5px;color:#fbbf24">${pc??'-'}</b>
+            </div>
+            <input type="hidden" id="naStep_${idx}" value="${itStep}">
+            <input type="hidden" id="naLv_${idx}" value="${itLevels}">
+            <input type="hidden" id="naL_${idx}" value="${it.lots}">
+            <button class="icon-btn" onclick="openNaWheelModal(${idx})" style="margin-left:auto;background:#1f2b44;border-color:rgba(59,130,246,0.45);color:#93c5fd;font-weight:700;padding:4px 8px;font-size:11px;white-space:nowrap">步${itStep} 档${itLevels} 手${it.lots}</button>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <div class="na-wheel-box" style="padding:6px">
@@ -1830,7 +1903,7 @@ function render(){
       }).join('')}
       <div class="row" style="margin-top:6px">
         <input type="text" id="naNewSym" style="flex:1" placeholder="新增品种 如 m2705">
-        <button class="icon-btn" onclick="addNightAuctionSym()">+ 添加</button>
+        <button class="icon-btn" style="white-space:nowrap;flex-shrink:0" onclick="addNightAuctionSym()">+ 添加</button>
       </div>
       <button class="btn btn-pri" style="width:100%" onclick="saveNightAuctionCfg()">💾 保存竞价策略配置</button>
     </div>`;
